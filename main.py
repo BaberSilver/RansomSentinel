@@ -1,0 +1,233 @@
+"""
+RansomSentinel - main loop.
+
+  monitor (polling) --> queue --> [signals -> risk score -> SQLite] --> alert -> suspect -> (response)
+
+Run in the Windows VM, Command Prompt AS ADMINISTRATOR, venv active:
+  cd /d C:\\RansomSentinel
+  python main.py                 dry run (only prints who it would suspend)
+  python main.py --live          really suspends the suspect
+  python main.py --run-for 30    stops by itself after 30 s (used by tools\\run_all.py)
+Stop with Ctrl+C.
+"""
+import argparse
+import os
+import queue
+import sys
+import time
+from collections import deque
+
+import psutil
+
+import config as C
+from attribution import WriteSampler
+from monitor import start_monitor
+from scoring import RiskScore
+from signals import (ChangeRate, EntropyBaseline, extension_changed, file_entropy,
+                     is_canary, magic_mismatch)
+from store import Store
+
+
+def clock(ts):
+    return time.strftime("%H:%M:%S", time.localtime(ts)) + f".{int(ts % 1 * 1000):03d}"
+
+
+def disable_quickedit():
+    """Windows CMD 'QuickEdit': one click in the window PAUSES the program until Esc is pressed.
+    That froze the detector for ~59 s in one test (the attack finished meanwhile). Turn it off."""
+    if os.name != "nt":
+        return
+    import ctypes
+    k = ctypes.windll.kernel32
+    handle = k.GetStdHandle(-10)                       # standard input
+    mode = ctypes.c_uint32()
+    if k.GetConsoleMode(handle, ctypes.byref(mode)):
+        k.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)   # QUICK_EDIT off, EXTENDED_FLAGS on
+
+
+class Detector:
+    def __init__(self):
+        self.store = Store(C.DB_PATH)
+        self.baseline = EntropyBaseline()
+        self.rate = ChangeRate(C.RATE_WINDOW)
+        self.score = RiskScore(C.SCORE_WINDOW, keep=C.SLOW_WINDOW)
+        self.sampler = WriteSampler(C.SAMPLE_EVERY, C.HISTORY, C.NEVER_SUSPEND)
+        self.damaged = deque()        # (time, size) of files that scored points, for attribution
+        self.pending = None           # alert still waiting for a good suspect
+        self.last_rate_points = 0.0
+        self.last_alert = 0.0
+
+    # ------------------------------------------------------------ one file event
+    def handle(self, ev):
+        now = ev.ts
+        path = ev.dest or ev.path
+        before = self.score.score(now)
+        entropy = None
+
+        def add(signal, reason_path):
+            self.score.add(now, C.WEIGHTS[signal], signal, reason_path)
+
+        if is_canary(ev.path, C.CANARY_NAMES) or is_canary(ev.dest, C.CANARY_NAMES):
+            add("canary", path)
+
+        if ev.action == "deleted":
+            self.baseline.forget(ev.path, now)
+        else:
+            self.rate.add(now, path)
+            entropy = file_entropy(path, C.ENTROPY_SAMPLE_BYTES)
+            random_now = entropy is not None and entropy >= C.HIGH_ENTROPY
+            if ev.action == "moved":
+                self.baseline.move(ev.path, ev.dest)
+                # A new extension only counts if the content is now random-looking:
+                # renaming notes.txt -> notes.bak is normal, notes.txt -> notes.txt.locked (encrypted) is not.
+                if extension_changed(ev.path, ev.dest) and random_now:
+                    add("type_mismatch", path)
+
+            if entropy is not None:
+                old = self.baseline.get(path)
+                if old is None and ev.action == "created":
+                    # report.docx.locked appears: is it a copy/rename of report.docx (maybe just deleted)?
+                    # On Windows, polling often reports a rename as deleted + created, not 'moved'.
+                    original = os.path.splitext(path)[0]
+                    prev = self.baseline.previous(original, now) if os.path.splitext(original)[1] else None
+                    if prev is not None:
+                        if random_now:
+                            add("type_mismatch", path)
+                        old = prev
+                if old is not None and entropy - old >= C.ENTROPY_JUMP and entropy >= C.HIGH_ENTROPY:
+                    add("entropy_jump", path)
+                elif old is None and entropy >= C.HIGH_ENTROPY:
+                    add("new_high_entropy", path)
+                self.baseline.set(path, entropy)
+
+            if magic_mismatch(path):
+                add("type_mismatch", path)
+
+        if self.rate.distinct(now) >= C.RATE_THRESHOLD and now - self.last_rate_points >= C.RATE_WINDOW:
+            add("rate", path)
+            self.last_rate_points = now
+
+        total = self.score.score(now)
+        if total > before:
+            try:
+                self.damaged.append((now, os.path.getsize(path)))
+            except OSError:
+                pass
+            while self.damaged and now - self.damaged[0][0] > C.HISTORY:
+                self.damaged.popleft()
+        self.store.log_event(now, ev.action, ev.path, ev.dest, entropy, total - before, total)
+        ent_txt = f"{entropy:4.2f}" if entropy is not None else "  - "
+        print(f"{clock(now)} {ev.action:<8} H={ent_txt} +{total - before:<3} score={total:<4} {path}")
+
+        # Only a suspicious event can trigger an alert (otherwise e.g. make_testdata.py re-creating
+        # files right after a run would alert on the old points).
+        slow = self.score.count("entropy_jump", now, C.SLOW_WINDOW) >= C.SLOW_JUMPS
+        if total > before and (total >= C.ALERT_THRESHOLD or slow) \
+                and now - self.last_alert >= C.ALERT_COOLDOWN and self.pending is None:
+            self.alert(now, total, slow)
+
+    # ------------------------------------------------------------ alert + response
+    def alert(self, now, total, slow):
+        self.last_alert = now
+        reasons = self.score.reasons(now)
+        if slow:
+            reasons["slow_rule"] = self.score.count("entropy_jump", now, C.SLOW_WINDOW)
+        print("\n" + "!" * 70)
+        print(f"ALERT {clock(now)}  score={total}  reasons={reasons}")
+        print(f"files involved: {len(self.score.files(now))}")
+        print("!" * 70)
+        self.pending = {"ts": now, "score": total, "reasons": reasons}
+        self.try_attribute(now)
+
+    def try_attribute(self, now):
+        """Pick a suspect; if none is convincing yet, try again on the next tick (up to ATTRIB_RETRY s)."""
+        a = self.pending
+        # Compare from ATTRIB_WINDOW s before the alert until now (the window grows while we retry).
+        since = a["ts"] - C.ATTRIB_WINDOW
+        expected = sum(size for t, size in self.damaged if t >= since)
+        # -1 s: polling reports a file up to ~1 s after it was written
+        suspects = self.sampler.suspects(since - 1, expected, C.MIN_SUSPECT_BYTES)
+        listing = ", ".join(f"{n}({p}) {w // 1024}KB match={m}" for p, _, n, w, m in suspects) or "none"
+
+        # Only act on a CLEAR winner: good match and well ahead of the next process.
+        # (Once Edge happened to write about as much as the damaged files and got suspended instead.)
+        best = suspects[0] if suspects else None
+        runner_up = suspects[1][4] if len(suspects) > 1 else 0.0
+        timed_out = now - a["ts"] >= C.ATTRIB_RETRY
+        clear = best is not None and best[4] - runner_up >= C.MATCH_MARGIN
+        if clear and (best[4] >= C.CONFIDENT_MATCH or (timed_out and best[4] >= C.MIN_MATCH)):
+            pid, ctime, name, written, match = best
+            print(f"  suspects (expected ~{expected // 1024}KB): {listing}")
+            response = self.respond(pid, ctime, name)
+        elif not timed_out:
+            return                                     # wait for more samples, the picture gets clearer
+        else:
+            pid = name = None
+            response = "ambiguous - not suspended" if best and best[4] >= C.MIN_MATCH else "no suspect"
+            print(f"  {response} after {C.ATTRIB_RETRY}s (expected ~{expected // 1024}KB): {listing}")
+        print(f"  decided {now - a['ts']:.2f}s after the alert\n")
+        self.store.log_alert(a["ts"], a["score"], a["reasons"], pid, name, response, now)
+        self.pending = None
+
+    def respond(self, pid, ctime, name):
+        if C.DRY_RUN:
+            print(f"  DRY RUN: would suspend {name}({pid})")
+            return "dry-run"
+        try:
+            t0 = time.perf_counter()
+            proc = psutil.Process(pid)
+            if abs(proc.create_time() - ctime) > 1:    # PID was re-used by a different process
+                print(f"  {name}({pid}) already exited (PID now belongs to another process) - not touched")
+                return "exited"
+            for child in proc.children(recursive=True):
+                child.suspend()
+            proc.suspend()
+            ms = (time.perf_counter() - t0) * 1000
+            print(f"  SUSPENDED {name}({pid}) in {ms:.0f} ms. Undo: python tools\\resume.py {pid}")
+            return f"suspended ({ms:.0f} ms)"
+        except psutil.NoSuchProcess:
+            print(f"  {name}({pid}) already exited")
+            return "exited"
+        except psutil.Error as e:
+            print(f"  Could not suspend {name}({pid}): {e!r}")
+            return f"suspend failed: {e.__class__.__name__}"
+
+    # ------------------------------------------------------------ run
+    def run(self, run_for=None):
+        n = self.baseline.scan(C.WATCH_DIR, C.ENTROPY_SAMPLE_BYTES)
+        print(f"Baseline: {n} files measured in {C.WATCH_DIR}")
+        self.sampler.start()
+        observer, events = start_monitor(C.WATCH_DIR, C.POLL_INTERVAL)
+        print(f"Watching {C.WATCH_DIR} (poll every {C.POLL_INTERVAL}s, alert at {C.ALERT_THRESHOLD}, "
+              f"dry run={C.DRY_RUN}). Ctrl+C to stop.\n")
+        stop_at = time.time() + run_for if run_for else None
+        try:
+            while stop_at is None or time.time() < stop_at or self.pending:
+                try:
+                    self.handle(events.get(timeout=0.5))
+                except queue.Empty:
+                    pass
+                if self.pending:
+                    self.try_attribute(time.time())
+        except KeyboardInterrupt:
+            pass
+        finally:
+            observer.stop()
+            observer.join()
+            self.store.close()
+            print("Stopped. Events saved in", C.DB_PATH)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--live", action="store_true", help="really suspend the suspect")
+    ap.add_argument("--dry", action="store_true", help="only print who would be suspended")
+    ap.add_argument("--run-for", type=float, help="stop by itself after this many seconds")
+    args = ap.parse_args()
+    if args.live:
+        C.DRY_RUN = False
+    if args.dry:
+        C.DRY_RUN = True
+    disable_quickedit()
+    sys.stdout.reconfigure(line_buffering=True)        # log lines appear at once, also when saved to a file
+    Detector().run(args.run_for)
