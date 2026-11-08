@@ -39,6 +39,7 @@ def is_dummy(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=50)
+    ap.add_argument("--tag", default="", help="scenario name stored in the CSV (run_all.py sets it)")
     ap.add_argument("--delay", type=float, default=0.2, help="seconds between files")
     style = ap.add_mutually_exclusive_group()
     style.add_argument("--rename", action="store_true", help="overwrite, then rename each file to *.sim")
@@ -55,6 +56,8 @@ def main():
             p = Path(dirpath, name).resolve()
             if args.skip_canaries and p.name in C.CANARY_NAMES:
                 continue
+            if "benign_work" in p.parts:            # copies made by tools\\benign.py
+                continue
             if root in p.parents and is_dummy(p):
                 targets.append(p)
     targets.sort(key=lambda p: p.name)          # canaries ("!0000...") sort first, like real ransomware
@@ -70,7 +73,7 @@ def main():
 
     with open(log_path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["ts", "file", "result", "pid"])
+        w.writerow(["ts", "file", "result", "pid", "scenario"])
         for p in targets:
             ts = time.time()
             result = ""
@@ -91,7 +94,7 @@ def main():
                         result = "overwritten+renamed"
             except OSError as e:
                 result = (result + " (2nd step failed)") if result == "overwritten" else f"error: {e.__class__.__name__}"
-            w.writerow([f"{ts:.3f}", str(p), result, os.getpid()])
+            w.writerow([f"{ts:.3f}", str(p), result, os.getpid(), args.tag])
             f.flush()
             print(f"{time.strftime('%H:%M:%S', time.localtime(ts))}.{int(ts % 1 * 1000):03d} {result:<12} {p.name}")
             time.sleep(args.delay)

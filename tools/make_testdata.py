@@ -43,6 +43,8 @@ def main():
     docs = C.WATCH_DIR / "docs"
     docs.mkdir(parents=True, exist_ok=True)
 
+    import shutil
+    shutil.rmtree(C.WATCH_DIR / "benign_work", ignore_errors=True)   # leftovers from tools/benign.py
     removed = 0
     for p in C.WATCH_DIR.rglob("*.sim"):  # leftovers from tools/simulate.py --rename (incl. canaries)
         p.unlink()

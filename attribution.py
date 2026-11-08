@@ -26,14 +26,24 @@ class WriteSampler:
         self._lock = threading.Lock()
         self._samples = collections.deque()   # (time, {(pid, ctime): bytes written since previous sample})
         self.names = {}                       # (pid, ctime) -> name
+        self._sample_lock = threading.Lock()
+        self._last = {}                       # (pid, ctime) -> write counter at the previous sample
+        self._first_round = True
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
-        last = {}
-        first_round = True
         while True:
+            t = time.time()
+            self.sample()
+            time.sleep(max(0.0, self.sample_every - (time.time() - t)))
+
+    def sample(self):
+        """Take one sample now. Called every second by the thread AND right at alert time,
+        so an attacker that started less than a second ago is not invisible (that once got
+        Edge suspended instead of the simulator)."""
+        with self._sample_lock:
             t = time.time()
             deltas = {}
             seen = set()
@@ -47,23 +57,21 @@ class WriteSampler:
                 # Windows: write_bytes counts at write() time. Linux: write_bytes only counts when the
                 # cache is flushed to disk, so use write_chars there (only used for testing on Ubuntu).
                 wb = getattr(io, "write_chars", None) or io.write_bytes
-                if key in last:
-                    if wb > last[key]:
-                        deltas[key] = wb - last[key]
-                elif not first_round and wb > 0:
+                if key in self._last:
+                    if wb > self._last[key]:
+                        deltas[key] = wb - self._last[key]
+                elif not self._first_round and wb > 0:
                     # A process that started since the last sample: everything it wrote is new.
-                    # (Without this, a fast attacker's first second of writes was invisible.)
                     deltas[key] = wb
-                last[key] = wb
-            for key in list(last):                 # forget processes that exited
+                self._last[key] = wb
+            for key in list(self._last):           # forget processes that exited
                 if key not in seen:
-                    del last[key]
-            first_round = False
+                    del self._last[key]
+            self._first_round = False
             with self._lock:
                 self._samples.append((t, deltas))
                 while self._samples and t - self._samples[0][0] > self.history:
                     self._samples.popleft()
-            time.sleep(max(0.0, self.sample_every - (time.time() - t)))
 
     def written(self, since):
         """{(pid, ctime): bytes written since time `since`}"""

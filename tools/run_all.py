@@ -15,7 +15,6 @@ Each run's full output is in C:\\RansomSentinel\\logs\\  (open these when someth
 Don't click inside other console windows while it runs; this one is safe.
 """
 import argparse
-import csv
 import shutil
 import subprocess
 import sys
@@ -94,7 +93,7 @@ def one_run(n, name, sim_args, seconds, live, logs):
         return
     time.sleep(2.5)                                # let the write sampler take its first samples
 
-    cmd = [PY, "tools/benign.py"] if sim_args is None else [PY, "tools/simulate.py"] + sim_args
+    cmd = ([PY, "tools/benign.py"] if sim_args is None else [PY, "tools/simulate.py"] + sim_args) + ["--tag", name]
     with open(sim_log, "w") as sl:
         sim = subprocess.Popen(cmd, cwd=ROOT, stdout=sl, stderr=subprocess.STDOUT)
     try:
@@ -108,10 +107,6 @@ def one_run(n, name, sim_args, seconds, live, logs):
     except subprocess.TimeoutExpired:
         kill_tree(main.pid)
 
-    text = sim_log.read_text(errors="ignore")
-    log_name = next((line.split("og: ")[-1].strip() for line in text.splitlines() if "og: " in line), "")
-    with open(C.DATA_DIR / "scenarios.csv", "a", newline="") as f:
-        csv.writer(f).writerow([Path(log_name).name, name, "live" if live else "dry"])
     alerts = open(main_log, errors="ignore").read().count("ALERT ")
     print(f"simulator {ended}, alerts: {alerts}")
 
@@ -130,9 +125,6 @@ def main():
         archive_old()
     logs = C.DATA_DIR / "logs"
     logs.mkdir(exist_ok=True)
-    if not (C.DATA_DIR / "scenarios.csv").exists():
-        with open(C.DATA_DIR / "scenarios.csv", "w", newline="") as f:
-            csv.writer(f).writerow(["log", "scenario", "mode"])
 
     plan = [s for s in SCENARIOS if not args.only or args.only in s[0]] * args.repeat
     print(f"{len(plan)} runs, mode = {'LIVE (suspends)' if args.live else 'dry run'}\n")

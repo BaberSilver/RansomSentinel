@@ -24,30 +24,27 @@ HEADER = ["run", "scenario", "mode", "canaries_hit", "avg_gap_s", "files_lost", 
           "files_before_alert", "score", "reasons", "suspect", "correct_suspect", "decide_s", "response"]
 
 
-def load_scenarios():
-    p = C.DATA_DIR / "scenarios.csv"
-    if not p.exists():
-        return {}
-    with open(p, newline="") as f:
-        return {r["log"]: (r["scenario"], r["mode"]) for r in csv.DictReader(f)}
-
-
 def alerts_between(conn, start, end):
     return conn.execute("SELECT * FROM alerts WHERE ts BETWEEN ? AND ? ORDER BY ts",
                         (start, end)).fetchall()
 
 
-def analyse(path, conn, scenarios):
-    scenario, mode = scenarios.get(path.name, ("", ""))
+def mode_of(response):
+    return "" if not response else ("dry" if response == "dry-run" else "live")
+
+
+def analyse(path, conn):
     with open(path, newline="") as f:
         all_rows = list(csv.DictReader(f))
     if not all_rows:
         return None
+    scenario = all_rows[0].get("scenario") or ""
 
     if path.name.startswith("benign_"):
         times = [float(r["ts"]) for r in all_rows]
         alerts = alerts_between(conn, times[0] - 1, times[-1] + 6)
-        row = [path.name, scenario or "benign", mode, "", "", "", "FALSE ALARM" if alerts else "no alert (ok)"]
+        row = [path.name, scenario or "benign", mode_of(dict(alerts[0])["response"]) if alerts else "",
+               "", "", "", "FALSE ALARM" if alerts else "no alert (ok)"]
         if alerts:
             a = dict(alerts[0])
             row += [round(a["ts"] - times[0], 2), "", a["score"], a["reasons"], f"{a['process']}({a['pid']})",
@@ -62,12 +59,11 @@ def analyse(path, conn, scenarios):
     sim_pid = rows[0].get("pid")
     canaries = sum(1 for r in rows if Path(r["file"]).name in C.CANARY_NAMES)
     gap = round((end - start) / (len(times) - 1), 2) if len(times) > 1 else ""
-    base = [path.name, scenario, mode, canaries, gap, len(times)]
-
     alerts = alerts_between(conn, start - 1, end + 5)
     if not alerts:
-        return base + ["NO"] + [""] * 8
+        return [path.name, scenario, "", canaries, gap, len(times), "NO"] + [""] * 8
     a = dict(alerts[0])
+    base = [path.name, scenario, mode_of(a["response"]), canaries, gap, len(times)]
     before = sum(1 for t in times if t <= a["ts"])
     correct = "" if not sim_pid else ("yes" if str(a["pid"]) == str(sim_pid) else "NO")
     decide = round(a["decided_ts"] - a["ts"], 2) if a.get("decided_ts") else ""
@@ -88,7 +84,6 @@ def main():
 
     conn = sqlite3.connect(str(C.DB_PATH))
     conn.row_factory = sqlite3.Row
-    scenarios = load_scenarios()
     out = C.DATA_DIR / "results.csv"
     rebuild = args[:1] == ["--all"]
     new = rebuild or not out.exists()
@@ -97,7 +92,7 @@ def main():
         if new:
             w.writerow(HEADER)
         for run in runs:
-            row = analyse(run, conn, scenarios)
+            row = analyse(run, conn)
             if row is None:
                 print(f"{run.name}: nothing happened in this run, skipped")
                 continue

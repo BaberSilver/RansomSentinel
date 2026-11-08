@@ -13,7 +13,8 @@ DATA_DIR = Path(os.environ.get("RS_DATA_DIR", r"C:\RansomSentinel"))    # local 
 DB_PATH = DATA_DIR / "events.db"
 
 # ---------------------------------------------------------------- change detection
-POLL_INTERVAL = 1.0          # seconds; polling was the only mode that was fast and complete on our VM
+POLL_INTERVAL = 0.5          # seconds; polling was the only mode that was fast and complete on our VM.
+                             # 1.0 s lost 6-9 files in fast attacks (5 files/s); 0.5 s halves the wait.
 
 # ---------------------------------------------------------------- signals
 ENTROPY_SAMPLE_BYTES = 64 * 1024   # read only the first 64 KB of a file

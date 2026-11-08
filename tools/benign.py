@@ -25,6 +25,7 @@ import config as C  # noqa: E402
 
 
 def main():
+    tag = sys.argv[sys.argv.index("--tag") + 1] if "--tag" in sys.argv else "benign"
     work = C.WATCH_DIR / "benign_work"
     if work.exists():
         shutil.rmtree(work)
@@ -38,12 +39,12 @@ def main():
     print(f"Benign activity PID {os.getpid()}  log: {log_path}")
     with open(log_path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["ts", "file", "result", "pid"])
+        w.writerow(["ts", "file", "result", "pid", "scenario"])
 
         def step(name, action):
             ts = time.time()
             action()
-            w.writerow([f"{ts:.3f}", name, "benign", os.getpid()])
+            w.writerow([f"{ts:.3f}", name, "benign", os.getpid(), tag])
             f.flush()
             print(time.strftime("%H:%M:%S"), name)
             time.sleep(1.5)
@@ -89,6 +90,7 @@ def main():
                              ("save a .docx 5 times", save_docx), ("rename 5 files to .bak", rename_bak),
                              ("copy 30 documents", bulk_copy), ("delete the backup copy", delete_backup)]:
             step(name, action)
+    shutil.rmtree(work, ignore_errors=True)        # tidy up so later tests don't see these files
     print("Done.")
 
 
