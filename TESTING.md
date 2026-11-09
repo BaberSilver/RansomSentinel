@@ -1,4 +1,4 @@
-# RansomSentinel: testing guide (v0.6)
+# RansomSentinel: testing guide (v0.8)
 
 ## 1. The one command
 
@@ -25,6 +25,22 @@ It runs 9 attack scenarios plus 1 normal-use scenario, one after another, and ta
 | `python tools\run_all.py --live --only no-canary` | only the no-canary scenarios |
 
 **Before a long run:** take a VM snapshot, and close or minimise other CMD windows. Clicking inside a CMD window pauses the program running in it (see §4).
+
+## 1b. When testing is DONE
+
+Run `python tools\run_all.py --live --repeat 3` and compare the SUMMARY with these targets:
+
+| Measure | Target |
+|---|---|
+| Attacks detected | all |
+| Correct suspect | 90% or more |
+| False alarms (benign) | 0 |
+| With canaries (fast) | latency < 1.5 s, files lost ≤ 5 |
+| Without canaries (fast) | latency < 3 s, files lost ≤ 10 |
+| 2s/file no-canary | caught within ~20 s |
+
+If a target is missed, re-run only that scenario (`--only "<name>" --keep`), then check §4. If the target is still missed and the cause is not in §4, send the zip (§6).
+If all targets are met: **testing is finished**. Copy `summary.txt` and `results.csv` into the report folder and stop changing `config.py`.
 
 ## 2. What the scenarios test
 

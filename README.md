@@ -1,10 +1,10 @@
-# RansomSentinel: detection core (Windows VM part), v0.6
+# RansomSentinel: detection core (Windows VM part), v0.8
 
 Behaviour-based early warning for ransomware-like activity in one protected folder (`C:\TestData`).
 
 ```
 monitor.py  ──events──►  main.py  ──►  signals.py  ──►  scoring.py  ──►  alert
-(polling, 1 s)          (queue)       (4 signals)     (risk score +       │
+(polling, 0.5 s)          (queue)       (4 signals)     (risk score +       │
                                                        slow-attack rule)  ├─► attribution.py (whose writes match the damaged files?)
                                          store.py (SQLite log) ◄──────────┴─► respond (DRY_RUN prints, else suspend)
 ```
@@ -14,7 +14,7 @@ monitor.py  ──events──►  main.py  ──►  signals.py  ──►  sc
 | File | What it does |
 |---|---|
 | `config.py` | Every setting (paths, weights, thresholds, never-suspend list, `DRY_RUN`). |
-| `monitor.py` | Watches `C:\TestData` with watchdog's **PollingObserver** (scans every 1 s) and puts each file event on a queue. |
+| `monitor.py` | Watches `C:\TestData` with watchdog's **PollingObserver** (scans every 0.5 s) and puts each file event on a queue. |
 | `signals.py` | The 4 signals: canary touched, entropy jump, change rate, file-type mismatch. |
 | `scoring.py` | Adds up points from the last 10 s. Also counts entropy jumps over 60 s for the slow-attack rule. |
 | `attribution.py` | Background thread: every 1 s, reads each process's total bytes written (psutil) and keeps 30 s of history. |

@@ -110,7 +110,7 @@ class Detector:
         total = self.score.score(now)
         if total > before:
             try:
-                self.damaged.append((now, os.path.getsize(path)))
+                self.damaged.append((now, os.path.getsize(path), path))
             except OSError:
                 pass
             while self.damaged and now - self.damaged[0][0] > C.HISTORY:
@@ -139,23 +139,45 @@ class Detector:
         self.pending = {"ts": now, "score": total, "reasons": reasons}
         self.try_attribute(now)
 
+    def look(self, a, now):
+        """Suspects + expected damage, comparing from ATTRIB_WINDOW s before the alert until now."""
+        since = a["ts"] - C.ATTRIB_WINDOW
+        reported = [(size, p) for t, size, p in self.damaged if t >= since]
+        # The attacker is always ahead of polling: add files already damaged but not reported yet.
+        expected = sum(size for size, _ in reported) + self.unreported_damage(now, {p for _, p in reported})
+        # -1 s: polling reports a file up to ~1 s after it was written
+        return self.sampler.suspects(since - 1, expected, C.MIN_SUSPECT_BYTES), expected
+
+    @staticmethod
+    def winner(suspects, timed_out):
+        """Only a CLEAR winner: good match and well ahead of the next process.
+        (Once Edge happened to write about as much as the damaged files and got suspended instead.)"""
+        if not suspects:
+            return None
+        best = suspects[0]
+        runner_up = suspects[1][4] if len(suspects) > 1 else 0.0
+        if best[4] - runner_up < C.MATCH_MARGIN:
+            return None
+        if best[4] >= C.CONFIDENT_MATCH or (timed_out and best[4] >= C.MIN_MATCH):
+            return best
+        return None
+
     def try_attribute(self, now):
         """Pick a suspect; if none is convincing yet, try again on the next tick (up to ATTRIB_RETRY s)."""
         a = self.pending
-        # Compare from ATTRIB_WINDOW s before the alert until now (the window grows while we retry).
-        since = a["ts"] - C.ATTRIB_WINDOW
-        expected = sum(size for t, size in self.damaged if t >= since)
-        # -1 s: polling reports a file up to ~1 s after it was written
-        suspects = self.sampler.suspects(since - 1, expected, C.MIN_SUSPECT_BYTES)
+        timed_out = now - a["ts"] >= C.ATTRIB_RETRY
+        suspects, expected = self.look(a, now)
+        best = self.winner(suspects, timed_out)
+        if best is None:
+            # Not clear with the samples we have. Maybe the attacker started < 1 s ago and has not been
+            # sampled yet: take a fresh sample and look again. (Only when needed - a sample can take
+            # ~0.5 s on the 32-bit VM, and doing it every time delayed one suspension by ~2 s.)
+            self.sampler.sample()
+            suspects, expected = self.look(a, now)
+            best = self.winner(suspects, timed_out)
         listing = ", ".join(f"{n}({p}) {w // 1024}KB match={m}" for p, _, n, w, m in suspects) or "none"
 
-        # Only act on a CLEAR winner: good match and well ahead of the next process.
-        # (Once Edge happened to write about as much as the damaged files and got suspended instead.)
-        best = suspects[0] if suspects else None
-        runner_up = suspects[1][4] if len(suspects) > 1 else 0.0
-        timed_out = now - a["ts"] >= C.ATTRIB_RETRY
-        clear = best is not None and best[4] - runner_up >= C.MATCH_MARGIN
-        if clear and (best[4] >= C.CONFIDENT_MATCH or (timed_out and best[4] >= C.MIN_MATCH)):
+        if best is not None:
             pid, ctime, name, written, match = best
             print(f"  suspects (expected ~{expected // 1024}KB): {listing}")
             response = self.respond(pid, ctime, name)
@@ -163,11 +185,32 @@ class Detector:
             return                                     # wait for more samples, the picture gets clearer
         else:
             pid = name = None
-            response = "ambiguous - not suspended" if best and best[4] >= C.MIN_MATCH else "no suspect"
+            response = ("ambiguous - not suspended" if suspects and suspects[0][4] >= C.MIN_MATCH
+                        else "no suspect")
             print(f"  {response} after {C.ATTRIB_RETRY}s (expected ~{expected // 1024}KB): {listing}")
-        print(f"  decided {now - a['ts']:.2f}s after the alert\n")
-        self.store.log_alert(a["ts"], a["score"], a["reasons"], pid, name, response, now)
+        done = time.time()                             # real clock, so slow steps show up in decide_s
+        print(f"  decided {done - a['ts']:.2f}s after the alert\n")
+        self.store.log_alert(a["ts"], a["score"], a["reasons"], pid, name, response, done)
         self.pending = None
+
+    def unreported_damage(self, now, known):
+        """Bytes of files changed in the last poll interval that already look encrypted but were
+        not reported yet. Without this, at the first canary the expected size was far too small,
+        so the attacker's match looked poor (0.5) and an unrelated app could look better."""
+        cutoff = now - C.POLL_INTERVAL - 0.5
+        extra = 0
+        for dirpath, _, files in os.walk(C.WATCH_DIR):
+            for name in files:
+                p = os.path.join(dirpath, name)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                if st.st_mtime >= cutoff and p not in known:
+                    e = file_entropy(p, C.ENTROPY_SAMPLE_BYTES)
+                    if e is not None and e >= C.HIGH_ENTROPY:
+                        extra += st.st_size
+        return extra
 
     def respond(self, pid, ctime, name):
         if C.DRY_RUN:
