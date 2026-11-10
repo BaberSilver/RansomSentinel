@@ -45,7 +45,7 @@ SLOW_JUMPS = 8               # entropy jumps inside SLOW_WINDOW
 
 # ---------------------------------------------------------------- attribution / response
 SAMPLE_EVERY = 1.0           # seconds between psutil write-counter samples
-HISTORY = 30                 # seconds of samples kept
+HISTORY = 60                 # seconds of samples kept (long enough for the slow-attack rule)
 ATTRIB_WINDOW = 5            # seconds of samples used to pick the suspect
 MIN_SUSPECT_BYTES = 16 * 1024   # ignore processes that wrote less than this (they were blamed with "0KB")
 MIN_MATCH = 0.3              # a suspect's writes must be at least this close to the damaged files' size
@@ -62,4 +62,7 @@ NEVER_SUSPEND = {
     "msmpeng.exe", "nissrv.exe", "searchindexer.exe", "searchprotocolhost.exe",
     "searchfilterhost.exe", "sihost.exe", "fontdrvhost.exe", "conhost.exe",
     "vboxservice.exe", "vboxtray.exe",          # VirtualBox Guest Additions (VM only)
+    "tiworker.exe", "trustedinstaller.exe",     # Windows Update / servicing (TiWorker was once blamed)
+    "usocoreworker.exe", "mousocoreworker.exe", "compattelrunner.exe", "spoolsv.exe",
+    "audiodg.exe", "runtimebroker.exe", "smartscreen.exe", "securityhealthservice.exe",
 }

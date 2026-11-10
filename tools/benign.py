@@ -25,6 +25,7 @@ import config as C  # noqa: E402
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)   # keep the log even if the process is killed
     tag = sys.argv[sys.argv.index("--tag") + 1] if "--tag" in sys.argv else "benign"
     work = C.WATCH_DIR / "benign_work"
     if work.exists():

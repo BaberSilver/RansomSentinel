@@ -136,12 +136,17 @@ class Detector:
         print(f"ALERT {clock(now)}  score={total}  reasons={reasons}")
         print(f"files involved: {len(self.score.files(now))}")
         print("!" * 70)
-        self.pending = {"ts": now, "score": total, "reasons": reasons}
+        # Compare process writes from the FIRST damaged file of this alert (for a slow attack up to
+        # ~60 s back). A longer window separates a slow attacker from apps that write in bursts.
+        first = self.score.first_time(now, C.SLOW_WINDOW if slow else C.SCORE_WINDOW,
+                                      "entropy_jump" if slow else None) or now
+        since = max(min(first, now - C.ATTRIB_WINDOW), now - C.HISTORY + 5)
+        self.pending = {"ts": now, "score": total, "reasons": reasons, "since": since}
         self.try_attribute(now)
 
     def look(self, a, now):
-        """Suspects + expected damage, comparing from ATTRIB_WINDOW s before the alert until now."""
-        since = a["ts"] - C.ATTRIB_WINDOW
+        """Suspects + expected damage, from the start of the attack (a["since"]) until now."""
+        since = a["since"]
         reported = [(size, p) for t, size, p in self.damaged if t >= since]
         # The attacker is always ahead of polling: add files already damaged but not reported yet.
         expected = sum(size for size, _ in reported) + self.unreported_damage(now, {p for _, p in reported})
@@ -166,15 +171,12 @@ class Detector:
         """Pick a suspect; if none is convincing yet, try again on the next tick (up to ATTRIB_RETRY s)."""
         a = self.pending
         timed_out = now - a["ts"] >= C.ATTRIB_RETRY
+        # The 1-per-second samples can be up to ~1 s old, and a just-started attacker may not be in them
+        # at all (that let TiWorker.exe be blamed once). refresh() re-reads only the recently active and
+        # new processes, so it costs milliseconds (a full sample took ~1-1.5 s on the 32-bit VM).
+        self.sampler.refresh(a["since"] - 1)
         suspects, expected = self.look(a, now)
         best = self.winner(suspects, timed_out)
-        if best is None:
-            # Not clear with the samples we have. Maybe the attacker started < 1 s ago and has not been
-            # sampled yet: take a fresh sample and look again. (Only when needed - a sample can take
-            # ~0.5 s on the 32-bit VM, and doing it every time delayed one suspension by ~2 s.)
-            self.sampler.sample()
-            suspects, expected = self.look(a, now)
-            best = self.winner(suspects, timed_out)
         listing = ", ".join(f"{n}({p}) {w // 1024}KB match={m}" for p, _, n, w, m in suspects) or "none"
 
         if best is not None:

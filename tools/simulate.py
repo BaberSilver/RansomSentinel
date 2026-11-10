@@ -37,6 +37,7 @@ def is_dummy(path):
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)   # keep the log even if the process is killed
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=50)
     ap.add_argument("--tag", default="", help="scenario name stored in the CSV (run_all.py sets it)")

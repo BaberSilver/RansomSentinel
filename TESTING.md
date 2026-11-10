@@ -1,4 +1,4 @@
-# RansomSentinel: testing guide (v0.8)
+# RansomSentinel: testing guide (v0.9)
 
 ## 1. The one command
 
@@ -130,3 +130,34 @@ ALERT 02:31:56.584  score=60  reasons={'canary': 1, 'entropy_jump': 1}
 ## 6. What to send when something is wrong
 
 **One zip** containing `results.csv`, `summary.txt`, and the `logs` folder from `C:\RansomSentinel`. That has everything needed to find a problem in one go, with no back-and-forth.
+
+## 7. Tuning guide: a target is missed, what do I change?
+
+All numbers are in **`config.py`**. Change **one** value, re-run only the affected scenario
+(`python tools\run_all.py --live --only "<name>" --repeat 3 --keep`), and compare. Every change has a cost, shown in the last column.
+
+| Missed target | Setting in `config.py` | Change | Cost |
+|---|---|---|---|
+| Too many files lost (fast attacks) | `POLL_INTERVAL` | 0.5 → 0.3 | more CPU (check Task Manager: stay under ~5%) |
+| No-canary attacks caught too late | `ALERT_THRESHOLD` | 60 → 50 (5 files instead of 6) | higher false-alarm risk: re-run `--only benign --repeat 5` |
+| Slow attacks caught too late | `SLOW_JUMPS` | 8 → 6 | same as above |
+| Wrong process suspended | `MATCH_MARGIN` | 0.3 → 0.4 | more "ambiguous - not suspended" (alert, but no freeze) |
+| A Windows/system process suspended | `NEVER_SUSPEND` | add its name (lower case, e.g. `"tiworker.exe"`) | none |
+| "ambiguous - not suspended" too often | `MATCH_MARGIN` | 0.3 → 0.25 | higher wrong-suspension risk |
+| False alarm in benign runs | `ALERT_THRESHOLD` up (60 → 70), or the weight of the signal in `reasons` down (`WEIGHTS`) | | slower detection |
+
+Never change two things at once, or you can't tell which one helped.
+
+## 8. Limits we accept (they go in the report, not into more tuning)
+
+These come from the design, not from a bug. More tuning won't remove them.
+
+1. **A few files are always lost before detection** (2–4 with canaries, 5–10 without). Polling has to *see* a change first.
+   *Answer in our design:* the **recovery store** (next step) restores them.
+2. **Slow attacks take longer to catch** (~6 s at 1 file/s, ~10–20 s at 1 file/2 s). The slow rule needs 8 encrypted files.
+3. **A slow attacker can't always be told apart from a normal app.** When something (e.g. Edge's `msedgewebview2.exe`) writes about as much as the attacker at the same time, write volume alone can't decide.
+   - RansomSentinel then **alerts but does not suspend** ("ambiguous - not suspended"). This is on purpose: freezing the wrong program is worse.
+   - The real fix is kernel-level file-to-process tracking (ETW or a minifilter driver). We tested ETW, and it lagged 45–84 s on the 32-bit VM.
+4. **Only `C:\TestData` is watched**, and only in user mode. Ransomware with admin rights could kill the detector.
+
+**When to move on:** the summary meets the targets in §1b, *or* every remaining miss is one of the 4 limits above. Then testing is finished.

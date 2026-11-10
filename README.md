@@ -1,4 +1,4 @@
-# RansomSentinel: detection core (Windows VM part), v0.8
+# RansomSentinel: detection core (Windows VM part), v0.9
 
 Behaviour-based early warning for ransomware-like activity in one protected folder (`C:\TestData`).
 

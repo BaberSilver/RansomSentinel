@@ -32,5 +32,10 @@ class RiskScore:
         """e.g. {'entropy_jump': 7, 'canary': 1} - how often each signal fired in the score window."""
         return dict(Counter(r for _, _, r, _ in self._recent(now, self.window)))
 
+    def first_time(self, now, window, reason=None):
+        """Time of the oldest point (optionally of one signal) still inside `window`."""
+        items = [it for it in self._recent(now, window) if reason is None or it[2] == reason]
+        return items[0][0] if items else None
+
     def files(self, now):
         return sorted({path for _, _, _, path in self._recent(now, self.window)})
