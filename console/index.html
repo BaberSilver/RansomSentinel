@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RansomSentinel</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0d0b08; --card: #16130e; --ink: #ece4d0; --muted: #9b9079; --line: #2b2518;
+  --accent: #c9a24b; --accent-ink: #15110a; --gold-soft: #e3c474;
+  --ok: #8fb573; --warn: #d9a441; --bad: #cc5a42; --off: #6f6552;
+  --term: #090806; --term-ink: #d8cfba;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--card); border-bottom: 1px solid var(--accent); flex-wrap: wrap; }
+h1 { font: 600 15px Georgia, "Palatino Linotype", serif; letter-spacing: 3px; text-transform: uppercase; margin: 0; color: var(--gold-soft); }
+h1::before { content: "◆"; color: var(--accent); margin-right: 10px; font-size: 11px; vertical-align: 2px; }
+nav { display: flex; gap: 4px; flex-wrap: wrap; }
+nav button { background: none; border: 0; color: var(--muted); padding: 6px 12px; border-radius: 8px; font: inherit; cursor: pointer; }
+nav button.on { background: var(--bg); color: var(--gold-soft); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); border-radius: 8px 8px 0 0; }
+.admin { margin-left: auto; font-size: 12px; color: var(--muted); }
+main { max-width: 1100px; margin: 0 auto; padding: 22px 24px 40px; }
+main.wide { max-width: none; }
+.banner { display: none; background: color-mix(in srgb, var(--warn) 14%, var(--card)); border: 1px solid var(--warn); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+.stack > * + * { margin-top: 14px; }
+h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .9px; color: var(--muted); margin: 0 0 4px; font-weight: 600; }
+.cap { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.row + .row { margin-top: 10px; }
+.hero { padding: 24px; }
+.status { display: flex; align-items: center; gap: 12px; }
+.status .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--off); }
+.status.ok .dot { background: var(--ok); } .status.warn .dot { background: var(--warn); } .status.bad .dot { background: var(--bad); }
+.status .t { font: 600 26px Georgia, "Palatino Linotype", serif; letter-spacing: .5px; }
+.sub { color: var(--muted); margin: 4px 0 6px 26px; min-height: 20px; }
+.lead { color: var(--muted); margin: 0 0 16px 26px; font-size: 13px; }
+button.btn { font: inherit; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+button.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--gold-soft); }
+button.btn.primary:hover:not(:disabled) { color: var(--accent-ink); filter: brightness(1.08); }
+button.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.btn.danger { color: var(--bad); }
+button.btn.small { padding: 7px 12px; font-size: 13px; }
+button.btn:disabled { opacity: .45; cursor: not-allowed; }
+.group { display: flex; gap: 8px; align-items: center; padding: 6px; border: 1px solid var(--line); border-radius: 12px; }
+select, input[type=text], input[type=number] { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); min-width: 0; }
+label.check { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; }
+label.field { display: block; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+label.field input { display: block; width: 100%; margin-top: 4px; font-size: 14px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+@media (max-width: 800px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+.tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.tile .k { color: var(--muted); font-size: 12px; }
+.tile .v { font-size: 24px; font-weight: 650; color: var(--gold-soft); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.tile .s { color: var(--muted); font-size: 12px; min-height: 17px; }
+.tile .v.ok { color: var(--ok); } .tile .v.bad { color: var(--bad); }
+.grid2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 14px; }
+@media (max-width: 800px) { .grid2 { grid-template-columns: 1fr; } }
+svg.chart { width: 100%; height: 130px; display: block; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 0 8px 6px 0; }
+td { padding: 6px 8px 6px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.num { font-variant-numeric: tabular-nums; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; background: var(--bg); }
+.tag.ok { color: var(--ok); } .tag.bad { color: var(--bad); } .tag.warn { color: var(--warn); }
+.empty { color: var(--muted); padding: 4px 0; }
+.hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+.chips { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+.chip { font: inherit; font-size: 12px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line); background: none; color: var(--muted); cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.chip .d { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.chip .d.run { background: var(--ok); }
+pre.term { margin: 0; background: var(--term); color: var(--term-ink); border-radius: 10px; padding: 14px; height: 260px; overflow: auto;
+  font: 12.5px/1.55 Consolas, "Courier New", monospace; white-space: pre-wrap; }
+pre.term.big { height: calc(100vh - 330px); min-height: 440px; font-size: 13.5px; }
+.view { display: none; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+@media (max-width: 700px) { .cols { grid-template-columns: 1fr; } }
+/* walkthrough */
+.step { display: grid; grid-template-columns: 38px 1fr auto; gap: 14px; align-items: center; padding: 14px 18px; }
+.step .n { width: 32px; height: 32px; border-radius: 50%; background: var(--bg); color: var(--muted); display: grid; place-items: center; font-weight: 650; }
+.step.run .n { background: var(--accent); color: var(--accent-ink); }
+.step .title { font-weight: 600; }
+.step code { font: 12px Consolas, monospace; background: var(--bg); padding: 1px 7px; border-radius: 6px; color: var(--muted); margin-left: 6px; }
+.step .what { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.step .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 800px) { .step { grid-template-columns: 38px 1fr; } .step .acts { grid-column: 1 / -1; justify-content: flex-start; } }
+.all { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: color-mix(in srgb, var(--accent) 7%, var(--card)); border-color: var(--accent); }
+.all .grow { flex: 1; min-width: 240px; }
+table.files td:first-child { white-space: nowrap; }
+table.files code { font: 12px Consolas, monospace; background: var(--bg); padding: 1px 7px; border-radius: 6px; }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--card); color: var(--gold-soft); border: 1px solid var(--accent); padding: 9px 16px; border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; z-index: 5; }
+#toast.show { opacity: 1; }
+dialog { border: 1px solid var(--accent); border-radius: 14px; background: var(--card); color: var(--ink); max-width: 560px; width: 92vw; padding: 20px; }
+dialog::backdrop { background: rgba(0,0,0,.45); }
+.secret { font: 15px Consolas, monospace; background: var(--bg); padding: 10px 12px; border-radius: 8px; border: 1px dashed var(--warn); word-break: break-all; }
+ul.steps { list-style: none; padding: 0; margin: 12px 0; }
+ul.steps li { padding: 4px 0; }
+ul.steps small { display: block; color: var(--muted); white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RansomSentinel</h1>
+  <nav id="nav">
+    <button data-tab="home" class="on">Home</button>
+    <button data-tab="walk">Walkthrough</button>
+    <button data-tab="live">Live</button>
+    <button data-tab="setup">Setup</button>
+  </nav>
+  <div class="admin" id="admin"></div>
+</header>
+
+<main id="main">
+  <div class="banner" id="banner"></div>
+
+  <!-- ================= HOME ================= -->
+  <div class="view stack" id="view-home">
+    <div class="card hero">
+      <div class="status off" id="status"><span class="dot"></span><span class="t" id="status-t">Protection is off</span></div>
+      <div class="sub" id="status-s"></div>
+      <p class="lead">Three buttons tell the whole story: protect the files, simulate an attack, restore what was damaged.</p>
+      <div class="row">
+        <button class="btn primary" id="b-protect">Start protection</button>
+        <div class="group">
+          <select id="a-kind">
+            <option value="fast">Fast attack</option>
+            <option value="no_decoys">Attack that avoids decoys</option>
+            <option value="slow">Slow attack</option>
+            <option value="stealth">Very slow, sneaky attack</option>
+          </select>
+          <button class="btn small" id="b-attack">Simulate attack</button>
+        </div>
+        <button class="btn" id="b-recover">Restore my files</button>
+      </div>
+      <div class="row"><label class="check"><input type="checkbox" id="c-test"> Test mode: only report the attacker, do not freeze it</label></div>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="grid2">
+      <div class="card"><h2>Risk score, last minute</h2><p class="cap">Every suspicious change adds points. When the line crosses the dashed line, the alarm goes off.</p><svg class="chart" id="chart" viewBox="0 0 600 130" preserveAspectRatio="none"></svg></div>
+      <div class="card"><h2>Alerts</h2><p class="cap">What the detector found and what it did about it.</p><div id="alerts"></div></div>
+    </div>
+  </div>
+
+  <!-- ================= WALKTHROUGH ================= -->
+  <div class="view stack" id="view-walk">
+    <div class="card all">
+      <div class="grow">
+        <h2>Run everything</h2>
+        <p class="cap" style="margin:0">Does steps 1 to 5 by itself, one after the other, then switches protection back on. Watch it on the Live tab.</p>
+      </div>
+      <select id="w-kind">
+        <option value="fast">Fast attack</option>
+        <option value="no_decoys">Attack that avoids decoys</option>
+        <option value="slow">Slow attack</option>
+        <option value="stealth">Very slow, sneaky attack</option>
+      </select>
+      <label class="check"><input type="checkbox" id="w-test"> Test mode</label>
+      <button class="btn primary" id="b-everything">Run everything</button>
+    </div>
+    <div id="steps" class="stack"></div>
+
+    <div class="card">
+      <h2>Progress of the step you ran</h2>
+      <p class="cap">What the last step printed. For a bigger view use the Live tab.</p>
+      <div class="chips" data-chips></div>
+      <pre class="term"></pre>
+    </div>
+
+    <div class="card">
+      <h2>How the pieces fit</h2>
+      <p class="cap">The detector (step 3) is made of these small files. Each does one job.</p>
+      <table class="files" id="files"></table>
+    </div>
+  </div>
+
+  <!-- ================= LIVE ================= -->
+  <div class="view stack" id="view-live">
+    <div class="card">
+      <h2>Live output</h2>
+      <p class="cap">Exactly what each running program is printing. Progress = the step you just ran, Detector = every file change and its points, Backups = what is being saved, Attack = which files the imitator is hitting.</p>
+      <div class="chips" data-chips></div>
+      <pre class="term big"></pre>
+    </div>
+    <div class="grid2">
+      <div class="card"><h2>Latest file changes</h2><p class="cap">Points show how suspicious each change looked. Red numbers are the ones that count towards an alert.</p><div id="events"></div></div>
+      <div class="card"><h2>Alerts</h2><p class="cap">The newest alerts, with the program that was blamed.</p><div id="alerts2"></div></div>
+    </div>
+  </div>
+
+  <!-- ================= SETUP ================= -->
+  <div class="view stack" id="view-setup">
+    <div class="card">
+      <h2>Settings</h2>
+      <p class="cap">The folders and the main numbers. The defaults are the tested values, so you rarely need to change them. They apply the next time protection starts.</p>
+      <div class="cols">
+        <label class="field">Protected folder (the files we guard)<input type="text" id="s-watch"></label>
+        <label class="field">Backup folder (where safe copies go)<input type="text" id="s-store"></label>
+        <label class="field">Alert at (points)<input type="number" id="s-threshold"></label>
+        <label class="field">Slow-attack rule (scrambled files in 60 s)<input type="number" id="s-slow"></label>
+        <label class="field">Check folder every (seconds)<input type="number" step="0.1" id="s-poll"></label>
+        <label class="field">Clear-winner margin (how sure before freezing)<input type="number" step="0.05" id="s-margin"></label>
+        <label class="field">Secure user name<input type="text" id="s-user"></label>
+      </div>
+      <button class="btn primary" id="b-save">Save settings</button>
+    </div>
+
+    <div class="card">
+      <h2>Create a secure backup folder</h2>
+      <p class="cap">Makes a Windows user and a folder that only that user (and Windows) can open, so an attacker running as a normal user cannot touch the backups. Needs Administrator. The password is shown once.</p>
+      <div class="cols">
+        <label class="field">User name<input type="text" id="n-user" placeholder="backup-svc"></label>
+        <label class="field">Folder name<input type="text" id="n-folder" placeholder="RecoveryStore"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="n-test" checked> Let this user read and restore the protected folder</label>
+      <label class="check" style="margin-bottom:12px"><input type="checkbox" id="n-store" checked> Use this folder as the backup folder</label>
+      <button class="btn primary" id="b-secure">Create user and folder</button>
+    </div>
+
+    <div class="card">
+      <h2>Extra tools</h2>
+      <p class="cap">Less common actions. "As secure user" opens a new window that asks for that user's password, for when the backup folder is locked to them.</p>
+      <div class="row">
+        <button class="btn small" data-run="preview_restore">Preview restore</button>
+        <button class="btn small" data-run="backups_as_user">Backups as secure user…</button>
+        <button class="btn small" data-run="restore_as_user">Restore as secure user…</button>
+      </div>
+      <p class="hint" id="test-results"></p>
+    </div>
+  </div>
+</main>
+
+<dialog id="dlg"></dialog>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
+let S = null, logJob = "task", settingsLoaded = false, tab = "home";
+const JOBS = { task: "Progress", detector: "Detector", recovery: "Backups", attack: "Attack" };
+const logs = Object.fromEntries(Object.keys(JOBS).map((j) => [j, { since: 0, text: "" }]));
+
+// What each file does, in the order they are used
+const STEPS = [
+  { n: 1, title: "Reset the test files", file: "tools/make_testdata.py", run: "reset", job: "task", match: "reset|preparing",
+    what: "Stops everything, then creates 60 dummy documents and 2 hidden decoy files in the protected folder." },
+  { n: 2, title: "Start the backups", file: "recovery_agent.py", run: "backups_start", stop: "backups_stop", job: "recovery",
+    what: "Copies every file into the locked backup folder, but only while things are calm, so an attack can never overwrite good copies." },
+  { n: 3, title: "Start the detector", file: "main.py", run: "detector_start", stop: "detector_stop", job: "detector", live: true,
+    what: "Checks the folder every half second, scores every change, raises the alarm and freezes the attacker." },
+  { n: 4, title: "Run the attack", file: "tools/simulate.py", run: "attack", stop: "attack_stop", job: "attack", kind: true,
+    what: "A harmless imitator: it overwrites only dummy files with random data, the way ransomware scrambles files." },
+  { n: 5, title: "Restore the files", file: "tools/restore.py", run: "restore_only", job: "task", match: "restor",
+    what: "Stops the attacker and detector, puts every damaged file back from the backups, checks each one with its fingerprint (SHA-256)." },
+  { n: 6, title: "Unfreeze a program", file: "tools/resume.py", run: "unfreeze", job: "task", match: "unfreeze", pid: true,
+    what: "Only needed if a normal program was frozen by mistake. Type its number (shown in the alert)." },
+  { n: 7, title: "Normal-use test", file: "tools/benign.py", run: "normal_test", job: "task", match: "normal",
+    what: "Everyday work: edits, photos, zip files, Word saves. It must NOT raise an alert (an alert here is a false alarm)." },
+  { n: 8, title: "Full test plan", file: "tools/run_all.py", run: "full_test", job: "task", match: "full test", live: true,
+    what: "Runs 9 attack types plus normal use (about 5 minutes) and prints the summary table (tools/results.py). Start with protection off." },
+];
+const FILES = [
+  ["config.py", "Every setting and number in one place."],
+  ["monitor.py", "Re-checks the protected folder every 0.5 s and reports what changed."],
+  ["signals.py", "The four warning signs: decoy touched, file looks random, too many files changing, file no longer matches its type."],
+  ["scoring.py", "Adds up the points and lets old points fade after 10 seconds."],
+  ["attribution.py", "Notes how much each program writes, to work out who is doing the damage."],
+  ["store.py", "The detector's log (events.db) and the small status file the backup agent reads."],
+  ["recovery_common.py", "The backup rules and the list of saved versions, shared by the backups and the restore."],
+  ["console/server.py", "This app: serves this page and starts the programs above."],
+];
+
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 3200);
+}
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-RS-Console": "1" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  return { status: r.status, data: await r.json() };
+}
+const LOG_FOR = { attack: "attack", detector_start: "detector", backups_start: "recovery" };
+async function run(action, extra = {}) {
+  const { data } = await api("/api/run", { action, ...extra });
+  toast(data.message || data.error || "Done");
+  if (data.ok) selectLog(LOG_FOR[action] || "task");
+  refresh();
+}
+function showTab(name) {
+  tab = name;
+  document.querySelectorAll(".view").forEach((v) => { v.style.display = v.id === "view-" + name ? "block" : "none"; });
+  document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $("main").classList.toggle("wide", name === "live");
+  drawLog(true);
+}
+document.querySelectorAll("#nav button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+// ---- home buttons
+$("b-protect").addEventListener("click", () => {
+  if (S && S.jobs.detector.running) run("stop_protection"); else run("protect", { live: !$("c-test").checked });
+});
+$("b-attack").addEventListener("click", () => run("attack", { kind: $("a-kind").value }));
+$("b-recover").addEventListener("click", () => run("recover"));
+$("b-everything").addEventListener("click", () => { run("run_everything", { kind: $("w-kind").value, live: !$("w-test").checked }); });
+
+// ---- walkthrough
+function buildSteps() {
+  $("steps").innerHTML = STEPS.map((s) => `
+    <div class="card step" id="step-${s.n}">
+      <div class="n">${s.n}</div>
+      <div><div class="title">${esc(s.title)}<code>${esc(s.file)}</code></div><div class="what">${esc(s.what)}</div></div>
+      <div class="acts">
+        ${s.kind ? `<select id="k-${s.n}"><option value="fast">Fast</option><option value="no_decoys">Avoids decoys</option><option value="slow">Slow</option><option value="stealth">Very slow</option></select>` : ""}
+        ${s.pid ? `<input type="number" id="p-${s.n}" placeholder="Process number" style="width:130px">` : ""}
+        <button class="btn small primary" data-step="${s.n}">${s.stop ? "Start" : "Run"}</button>
+        ${s.stop ? `<button class="btn small danger" data-stop="${s.n}">Stop</button>` : ""}
+      </div>
+    </div>`).join("");
+  document.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => {
+    const s = STEPS[b.dataset.step - 1], extra = {};
+    if (s.live) extra.live = !$("w-test").checked;
+    if (s.kind) extra.kind = $("k-" + s.n).value;
+    if (s.pid) extra.pid = $("p-" + s.n).value;
+    run(s.run, extra);
+  }));
+  document.querySelectorAll("[data-stop]").forEach((b) => b.addEventListener("click", () => run(STEPS[b.dataset.stop - 1].stop)));
+  $("files").innerHTML = FILES.map(([f, d]) => `<tr><td><code>${f}</code></td><td>${esc(d)}</td></tr>`).join("");
+}
+
+// ---- setup
+document.querySelectorAll("[data-run]").forEach((b) => b.addEventListener("click", () => run(b.dataset.run)));
+$("b-save").addEventListener("click", async () => {
+  const { data } = await api("/api/settings", {
+    watch_dir: $("s-watch").value, store_dir: $("s-store").value, alert_threshold: $("s-threshold").value,
+    slow_jumps: $("s-slow").value, poll_interval: $("s-poll").value, match_margin: $("s-margin").value, secure_user: $("s-user").value });
+  toast(data.message || data.error);
+  if (data.ok) settingsLoaded = false;
+});
+$("b-secure").addEventListener("click", async () => {
+  $("b-secure").disabled = true;
+  const { data } = await api("/api/secure-folder", { user: $("n-user").value, folder: $("n-folder").value,
+    grant_testdata: $("n-test").checked, use_as_store: $("n-store").checked });
+  $("b-secure").disabled = false;
+  if (!data.steps) { toast(data.message || data.error || "Failed"); return; }
+  const steps = data.steps.map((s) => `<li>${s.ok ? "✓" : "✗"} ${esc(s.step)}${s.detail ? `<small>${esc(s.detail)}</small>` : ""}</li>`).join("");
+  const pw = data.password ? `<p><b>Password for ${esc($("n-user").value)}</b> (shown only once, save it now):</p><div class="secret">${esc(data.password)}</div>` : "";
+  $("dlg").innerHTML = `<h2 style="font-size:16px;text-transform:none;letter-spacing:0;color:var(--ink)">${data.ok ? "Done" : "Finished with problems"}</h2>
+    <ul class="steps">${steps}</ul>${pw}<div class="row" style="margin-top:14px"><button class="btn primary" onclick="$('dlg').close()">Close</button></div>`;
+  $("dlg").showModal(); settingsLoaded = false; refresh();
+});
+
+// ---- output (the same output is shown in the Walkthrough and Live tabs)
+function renderChips() {
+  const running = S ? S.jobs : {};
+  const html = Object.entries(JOBS).map(([j, n]) =>
+    `<button class="chip ${j === logJob ? "on" : ""}" onclick="selectLog('${j}')"><span class="d ${running[j] && running[j].running ? "run" : ""}"></span>${n}</button>`).join("");
+  document.querySelectorAll("[data-chips]").forEach((el) => { el.innerHTML = html; });
+}
+function selectLog(job) { logJob = job; renderChips(); drawLog(true); }
+function drawLog(force) {
+  document.querySelectorAll("pre.term").forEach((t) => {
+    if (t.offsetParent === null) return;
+    const stick = force || t.scrollTop + t.clientHeight >= t.scrollHeight - 30;
+    const text = logs[logJob].text || "Nothing here yet.";
+    if (t.textContent !== text) t.textContent = text;
+    if (stick) t.scrollTop = t.scrollHeight;
+  });
+}
+async function pullLogs() {
+  for (const job of Object.keys(logs)) {
+    try {
+      const { data } = await api(`/api/log?job=${job}&since=${logs[job].since}`);
+      if (data.total < logs[job].since) logs[job] = { since: 0, text: "" };
+      if (data.lines && data.lines.length) logs[job].text += data.lines.join("\n") + "\n";
+      if (logs[job].text.length > 60000) logs[job].text = logs[job].text.slice(-40000);
+      logs[job].since = data.total;
+    } catch (e) { /* keep trying */ }
+  }
+  drawLog(false);
+}
+
+// ---- numbers
+const tile = (k, v, s = "", cls = "") => `<div class="tile"><div class="k">${k}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
+
+function drawChart(d, threshold) {
+  const W = 600, H = 130, pad = 6, [t0, t1] = d.window;
+  const top = Math.max(100, threshold * 1.4, ...d.series.map((p) => p[1]));
+  const x = (t) => pad + ((t - t0) / (t1 - t0)) * (W - 2 * pad), y = (v) => H - pad - (v / top) * (H - 2 * pad);
+  const pts = d.series.map((p) => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ");
+  const marks = d.recent_alerts.filter((a) => a.ts >= t0 && a.ts <= t1)
+    .map((a) => `<line x1="${x(a.ts)}" x2="${x(a.ts)}" y1="${pad}" y2="${H - pad}" stroke="var(--bad)"/>`).join("");
+  $("chart").innerHTML = `<line x1="${pad}" x2="${W - pad}" y1="${y(threshold)}" y2="${y(threshold)}" stroke="var(--warn)" stroke-dasharray="5 4"/>
+    <text x="${W - pad - 2}" y="${y(threshold) - 4}" fill="var(--warn)" font-size="10" text-anchor="end">alert at ${threshold}</text>
+    ${marks}${pts ? `<polyline points="${pts}" fill="none" stroke="var(--gold-soft)" stroke-width="2" stroke-linejoin="round"/>` : ""}`;
+}
+const responseTag = (r) => `<span class="tag ${/^suspended/.test(r) ? "ok" : /ambiguous|no suspect|failed/.test(r) ? "bad" : "warn"}">${esc(r || "…")}</span>`;
+function alertsTable(list) {
+  return list.length
+    ? `<table>${list.map((a) => `<tr><td class="num">${clock(a.ts)}</td><td>${a.process ? esc(a.process) + ` <span style="color:var(--muted)">(${a.pid})</span>` : "–"}
+        <div style="color:var(--muted);font-size:12px">${esc(Object.keys(a.reasons).map((k) => k.replace("_", " ")).join(", "))}</div></td>
+        <td>${responseTag(a.response)}${a.decide_s != null ? `<div style="color:var(--muted);font-size:12px">${a.decide_s} s</div>` : ""}</td></tr>`).join("")}</table>`
+    : `<div class="empty">No alerts yet.</div>`;
+}
+
+function render() {
+  const d = S.detector, b = S.backups, r = S.restore, t = S.tests, h = S.headline, J = S.jobs;
+  const banner = $("banner");
+  if (!S.windows) { banner.textContent = "This is not Windows: the page works, but protection and backups need Windows."; banner.style.display = "block"; }
+  else if (!S.admin) { banner.textContent = "Not running as Administrator: attackers cannot be frozen and users cannot be created. Close this and start it again as Administrator."; banner.style.display = "block"; }
+  else banner.style.display = "none";
+  $("admin").textContent = S.admin ? "Administrator" : "";
+
+  $("status").className = "status " + h.tone; $("status-t").textContent = h.text; $("status-s").textContent = h.sub;
+  const on = J.detector.running;
+  $("b-protect").textContent = on ? "Stop protection" : "Start protection";
+  $("b-protect").classList.toggle("primary", !on);
+  $("b-protect").disabled = S.busy && !on;
+  $("b-attack").disabled = J.attack.running; $("a-kind").disabled = J.attack.running;
+  $("b-recover").disabled = S.busy;
+  $("b-everything").disabled = S.busy;
+  document.querySelectorAll("[data-run]").forEach((el) => { el.disabled = S.busy; });
+
+  STEPS.forEach((s) => {
+    const el = $("step-" + s.n); if (!el) return;
+    const j = J[s.job];
+    const running = s.job === "task" ? (j.running && new RegExp(s.match, "i").test(j.label)) : j.running;
+    el.classList.toggle("run", running);
+    const go = el.querySelector("[data-step]"), stop = el.querySelector("[data-stop]");
+    go.disabled = s.stop ? (j.running || S.busy) : (S.busy || j.running);
+    if (stop) stop.disabled = !j.running;
+  });
+
+  const last = d.recent_alerts[0];
+  $("tiles").innerHTML = [
+    tile("Risk score now", d.score_now, `points in the last 10 s · alert at ${S.threshold}`, d.score_now >= S.threshold ? "bad" : ""),
+    tile("Alerts", d.alerts, last ? `times the alarm went off · last ${clock(last.ts)}` : "times the alarm went off"),
+    tile("Files backed up", b.readable ? b.files : "locked", b.readable ? `safe copies · ${S.files_watched} in the protected folder` : "only the secure user can open the backups"),
+    tile("Last restore", r && !r.dry_run ? `${r.pct}%` : "–", r && !r.dry_run ? `${r.verified} of ${r.damaged} damaged files put back and checked` : "damaged files put back and checked", r && r.pct === 100 ? "ok" : ""),
+  ].join("");
+
+  drawChart(d, S.threshold);
+  $("alerts").innerHTML = alertsTable(d.recent_alerts);
+  $("alerts2").innerHTML = alertsTable(d.recent_alerts);
+  $("events").innerHTML = d.recent_events.length
+    ? `<table><tr><th>Time</th><th>What happened</th><th>File</th><th>Points</th></tr>${d.recent_events.map((e) =>
+        `<tr><td class="num">${clock(e.ts)}</td><td>${esc(e.action)}</td><td style="word-break:break-all">${esc(e.file)}</td>
+         <td class="num" style="color:${e.points > 0 ? "var(--bad)" : "var(--muted)"}">${e.points > 0 ? "+" + e.points : "0"}</td></tr>`).join("")}</table>`
+    : `<div class="empty">No file changes yet.</div>`;
+  $("test-results").textContent = t ? `Last full test: ${t.detected} of ${t.attacks} attacks detected, right program named ${t.correct} of ${t.judged}, false alarms ${t.false_alarms} of ${t.benign} normal-use runs.` : "";
+  renderChips();
+
+  if (!settingsLoaded) {
+    const s = S.settings;
+    $("s-watch").value = s.watch_dir; $("s-store").value = s.store_dir; $("s-threshold").value = s.alert_threshold;
+    $("s-slow").value = s.slow_jumps; $("s-poll").value = s.poll_interval; $("s-margin").value = s.match_margin; $("s-user").value = s.secure_user;
+    settingsLoaded = true;
+  }
+}
+async function refresh() {
+  try { const { data } = await api("/api/state"); S = data; render(); }
+  catch (e) { $("banner").textContent = "Lost contact with RansomSentinel. Is it still running?"; $("banner").style.display = "block"; }
+}
+buildSteps(); showTab("home"); renderChips(); refresh();
+setInterval(refresh, 1000); setInterval(pullLogs, 1000);
+</script>
+</body>
+</html>

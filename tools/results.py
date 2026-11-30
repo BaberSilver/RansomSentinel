@@ -1,15 +1,15 @@
 """
 Turns test runs into numbers for the report.
 
-Attack runs (sim_*.csv): finds the alert DURING the run in events.db and works out
-  latency_s          = first alert time - first file the simulator touched
+Attack runs: finds the alert that fired during the run and works out
+  latency_s          = seconds from the first damaged file to the alert
   files_before_alert = files damaged before the alert
-  files_lost         = all files the simulator damaged (stops growing once it is suspended)
-  correct_suspect    = did the alert name the simulator's PID?
-Benign runs (benign_*.csv): any alert during the run = a FALSE POSITIVE.
+  files_lost         = all files the simulator damaged (stops growing once it is frozen)
+  correct_suspect    = did the alert name the simulator?
+Normal-use runs: any alert during the run is a FALSE ALARM.
 
-  python tools\\results.py --all     -> results.csv rebuilt from every run + SUMMARY (what run_all.py uses)
-  python tools\\results.py           -> newest run only, appended
+  python tools\results.py --all     rebuild results.csv from every run and print the summary
+  python tools\results.py           newest run only, appended
 """
 import csv
 import sqlite3

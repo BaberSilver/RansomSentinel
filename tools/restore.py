@@ -1,22 +1,21 @@
 """
-Restore the files an attack damaged, from the recovery store, and PROVE the result.
+Puts back the files an attack damaged, from the backup folder, and PROVES the result.
 
-Run it as the sentinel-svc account, with the detector stopped (restoring rewrites the canaries, which
-would trigger a new alert):
-  runas /user:sentinel-svc "cmd /k cd /d C:\\RansomSentinel && venv\\Scripts\\python.exe tools\\restore.py"
+Run it with the detector stopped (restoring rewrites the decoy files, which would raise a new alert),
+as the secure backup user if the backup folder is locked to that user (the app has a button).
 
-  python tools\\restore.py                 restore everything damaged by the last alert
-  python tools\\restore.py --dry-run       only list what would be restored
-  python tools\\restore.py --before <unix time>   use backups from before this time instead of the last alert
+  python tools\restore.py                  restore everything damaged by the last alert
+  python tools\restore.py --dry-run        only list what would be restored
+  python tools\restore.py --before <unix time>   use backups from before this time instead
 
 How it works:
-  1. cutoff = time of the newest alert in events.db (versions backed up after it are never used)
-  2. for every file that has a good version from before the cutoff:
-       missing, or its SHA-256 differs from that version  ->  damaged  ->  copy the version back
-  3. a stored copy is re-hashed BEFORE it is used (a corrupted backup is reported, never restored)
-  4. every restored file is hashed again and compared with the manifest  ->  "verified"
-  5. leftovers like x.txt.sim are moved to quarantine\\ (evidence), not deleted
-  6. report: files restored, files verified, failures. Recovery success = verified / damaged.
+  1. It finds the time of the newest alert. Backups made after that are never used.
+  2. Every file with a good earlier backup is checked. If it is missing or its fingerprint
+     (SHA-256) differs, it counts as damaged and the good copy is put back.
+  3. The saved copy is checked BEFORE use. A corrupted backup is reported, never restored.
+  4. Every restored file is checked again afterwards and compared with the saved fingerprint.
+  5. Scrambled leftovers like x.txt.sim are moved to a quarantine folder as evidence, not deleted.
+  6. The report shows what was restored and verified. Success = verified files / damaged files.
 """
 import argparse
 import json
@@ -29,11 +28,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import config as C  # noqa: E402
 import recovery_common as R  # noqa: E402
-from telemetry import post_once  # noqa: E402
 
 
 def quarantine_leftovers(rel, run_dir):
-    """x.txt was restored: move x.txt.sim / x.txt.locked ... (the encrypted copy) out of the way."""
+    """x.txt was restored, so move x.txt.sim / x.txt.locked (the scrambled copy) out of the way."""
     moved = []
     original = C.WATCH_DIR / rel
     for ext in sorted(R.SUSPICIOUS_EXT):
@@ -49,14 +47,8 @@ def quarantine_leftovers(rel, run_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="only show what would be restored")
-    ap.add_argument("--before", type=float, help="use backups made before this unix time (default: last alert)")
-    ap.add_argument("--dashboard", help="dashboard API base URL (overrides RS_DASHBOARD_URL)")
-    ap.add_argument("--no-dashboard", action="store_true", help="disable dashboard telemetry")
+    ap.add_argument("--before", type=float, help="use backups made before this time (default: the last alert)")
     args = ap.parse_args()
-    if args.no_dashboard:
-        C.DASHBOARD_URL = ""
-    elif args.dashboard:
-        C.DASHBOARD_URL = args.dashboard.strip()
 
     cutoff = args.before or R.last_alert_ts()
     if cutoff is None:
@@ -89,14 +81,14 @@ def main():
 
         source = R.object_path(R.STORE_DIR, version["sha256"])
         try:
-            if R.sha256_file(source) != version["sha256"]:         # integrity check of the BACKUP itself
+            if R.sha256_file(source) != version["sha256"]:         # is the backup copy itself still intact?
                 entry["error"] = "backup copy is corrupted (hash mismatch) - not restored"
                 print(f"  FAILED  {rel}: {entry['error']}")
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             hidden = dest.name in C.CANARY_NAMES
             if hidden and dest.exists():
-                R.set_hidden(dest, False)                          # a hidden file cannot be overwritten
+                R.set_hidden(dest, False)                          # Windows will not overwrite a hidden file
             shutil.copyfile(source, dest)
             entry["restored"] = True
             if hidden:
@@ -110,7 +102,7 @@ def main():
         mark = "restored+verified" if entry["verified"] else "FAILED"
         print(f"  {mark:<17} {rel} ({entry['problem']})" + (f" - {entry['error']}" if entry["error"] else ""))
 
-    # files in the folder that have no good backup from before the cutoff (cannot be restored)
+    # files that have no good earlier backup (these cannot be restored)
     known = set(manifest.paths_before(cutoff))
     unprotected = []
     for dirpath, _, names in os.walk(C.WATCH_DIR):
@@ -145,15 +137,13 @@ def main():
 
     if not args.dry_run:
         text = json.dumps(report, indent=2)
-        for folder in (R.STORE_DIR / "reports", C.DATA_DIR):       # the 2nd copy is for results.py / the report
+        for folder in (R.STORE_DIR / "reports", C.DATA_DIR):       # the second copy is for the app and the report
             try:
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / f"restore_{run_id}.json").write_text(text)
                 print(f"report saved: {folder / f'restore_{run_id}.json'}")
             except OSError as e:
                 print(f"(could not save a report in {folder}: {e.__class__.__name__})")
-        if post_once(C.DASHBOARD_URL, "/api/recovery", report):
-            print(f"report sent to dashboard ({C.DASHBOARD_URL})")
     manifest.close()
     sys.exit(1 if failures else 0)
 

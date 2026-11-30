@@ -1,6 +1,6 @@
 """
-Resume a process that RansomSentinel suspended (false positive), with its children.
-  python tools\\resume.py 4592
+Unfreeze a program that RansomSentinel froze by mistake (and its helper programs).
+  python tools\resume.py 4592
 """
 import sys
 

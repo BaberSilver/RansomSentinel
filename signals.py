@@ -1,5 +1,6 @@
 """
-The four detection signals. Each function is small and testable on its own.
+The four warning signs: a decoy file touched, a file turning random-looking,
+too many files changing at once, and a file that no longer matches its type.
 """
 import math
 import os
@@ -13,7 +14,7 @@ def is_canary(path, canary_names):
 
 # ---------------------------------------------------------------- 2. Shannon entropy
 def shannon_entropy(data: bytes) -> float:
-    """Bits per byte, 0 (all bytes equal) .. 8 (perfectly random)."""
+    """How random the data looks: 0 (all the same) up to 8 (perfectly random). Normal text is about 4-5."""
     if not data:
         return 0.0
     n = len(data)
@@ -21,24 +22,24 @@ def shannon_entropy(data: bytes) -> float:
 
 
 def file_entropy(path, sample_bytes):
-    """Entropy of the first `sample_bytes` of a file, or None if it can't be read."""
+    """Randomness of the start of a file, or None if it can't be read."""
     try:
         with open(path, "rb") as f:
             return shannon_entropy(f.read(sample_bytes))
-    except OSError:          # deleted, locked, or no permission
+    except OSError:          # gone, locked, or no permission
         return None
 
 
 class EntropyBaseline:
-    """Remembers the last 'normal' entropy of each file, to spot sudden jumps."""
+    """Remembers how random each file looked before, so a sudden jump stands out."""
 
     def __init__(self):
         self.values = {}
-        self.gone = {}       # path -> (entropy, time it was deleted), kept a few seconds
+        self.gone = {}       # deleted files, remembered for a short while
 
     def previous(self, path, now, keep=10):
-        """Entropy the file had before - even if it was deleted in the last `keep` seconds.
-        Used for 'write encrypted copy report.docx.locked, then delete report.docx'."""
+        """What the file looked like before, even if it was deleted in the last few seconds.
+        This catches 'write a scrambled report.docx.locked, then delete report.docx'."""
         if path in self.values:
             return self.values[path]
         v = self.gone.get(path)
@@ -72,7 +73,7 @@ class EntropyBaseline:
 
 # ---------------------------------------------------------------- 3. change rate
 class ChangeRate:
-    """Counts DISTINCT files changed in the last `window` seconds."""
+    """Counts how many different files changed in the last few seconds."""
 
     def __init__(self, window):
         self.window = window
@@ -98,7 +99,7 @@ MAGIC = {
 
 
 def magic_mismatch(path):
-    """True if the file's first bytes don't match its extension; None if we can't tell."""
+    """True if the start of the file does not fit its ending (e.g. a .docx that is not a zip). None if we can't tell."""
     expected = MAGIC.get(Path(path).suffix.lower())
     if not expected:
         return None

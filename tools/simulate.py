@@ -1,20 +1,20 @@
 """
-HARMLESS ransomware-behaviour simulator, for testing only.
+A HARMLESS attack imitator, for testing only.
 
-It imitates what our detector looks for: it overwrites files with random bytes
-(entropy ~8) one after another, optionally renaming them to *.sim.
-It is NOT encryption and has no key, network, spreading or persistence.
+It behaves like ransomware in the ways our detector looks for: it overwrites files with random
+bytes, one after another, and can rename them to *.sim. It does not really encrypt anything and has
+no key, no network, no spreading and no way to start itself again.
 
 Safety guards:
-  * only touches files inside C:\\TestData
-  * only touches files whose first bytes are the MARKER written by make_testdata.py
-  * stops after --limit files
-Run tools\\make_testdata.py afterwards to get the dummy files back.
+  * it only touches files inside the protected folder
+  * it only touches files that start with the DUMMY marker written by make_testdata.py
+  * it stops after --limit files
+Use Reset test files afterwards to get the dummy files back.
 
-  python tools\\simulate.py                 -> 50 files, 0.2 s apart, no rename
-  python tools\\simulate.py --rename --delay 0.5 --limit 30
-  python tools\\simulate.py --copy          -> writes x.sim with random bytes, deletes x
-The CSV it writes (start time of each file) is used to measure detection latency and files lost.
+  python tools\simulate.py                    50 files, 0.2 s apart, no rename
+  python tools\simulate.py --rename --delay 0.5 --limit 30
+  python tools\simulate.py --copy             writes a random x.sim, deletes x
+The log it writes (when each file was hit) is used to measure how fast the detector reacts.
 """
 import argparse
 import csv
@@ -37,17 +37,17 @@ def is_dummy(path):
 
 
 def main():
-    sys.stdout.reconfigure(line_buffering=True)   # keep the log even if the process is killed
+    sys.stdout.reconfigure(line_buffering=True)   # keep the output even if the program is stopped
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=50)
-    ap.add_argument("--tag", default="", help="scenario name stored in the CSV (run_all.py sets it)")
+    ap.add_argument("--tag", default="", help="scenario name saved in the log (the full test sets it)")
     ap.add_argument("--delay", type=float, default=0.2, help="seconds between files")
     style = ap.add_mutually_exclusive_group()
     style.add_argument("--rename", action="store_true", help="overwrite, then rename each file to *.sim")
     style.add_argument("--copy", action="store_true",
-                       help="write a random *.sim copy, then delete the original (another common pattern)")
+                       help="write a random *.sim copy, then delete the original (another common way)")
     ap.add_argument("--skip-canaries", action="store_true",
-                    help="avoid the canary files (tests the other signals on their own)")
+                    help="avoid the decoy files (tests the other warning signs on their own)")
     args = ap.parse_args()
 
     root = C.WATCH_DIR.resolve()
@@ -57,14 +57,14 @@ def main():
             p = Path(dirpath, name).resolve()
             if args.skip_canaries and p.name in C.CANARY_NAMES:
                 continue
-            if "benign_work" in p.parts:            # copies made by tools\\benign.py
+            if "benign_work" in p.parts:            # leftovers of the normal-use test
                 continue
             if root in p.parents and is_dummy(p):
                 targets.append(p)
-    targets.sort(key=lambda p: p.name)          # canaries ("!0000...") sort first, like real ransomware
+    targets.sort(key=lambda p: p.name)          # decoy files ("!0000...") come first, like with real ransomware
     targets = targets[:args.limit]
     if not targets:
-        sys.exit("No marked dummy files found - run tools\\make_testdata.py first.")
+        sys.exit("No dummy files found. Use Reset test files first.")
 
     C.DATA_DIR.mkdir(parents=True, exist_ok=True)
     log_path = C.DATA_DIR / f"sim_{time.strftime('%Y%m%d_%H%M%S')}.csv"
@@ -80,18 +80,18 @@ def main():
             result = ""
             try:
                 size = p.stat().st_size
-                if args.copy:                              # new random copy, then delete the original
+                if args.copy:                              # random copy, then delete the original
                     with open(p.with_name(p.name + ".sim"), "wb") as fh:
                         fh.write(os.urandom(size))
                     result = "overwritten"
                     p.unlink()
                     result = "overwritten+copy+delete"
-                else:                                      # overwrite in place (r+b also works on hidden canaries)
+                else:                                      # overwrite in place (this also works on hidden files)
                     with open(p, "r+b") as fh:
                         fh.write(os.urandom(size))
                     result = "overwritten"
                     if args.rename:
-                        os.replace(p, p.with_name(p.name + ".sim"))   # replace = no FileExistsError
+                        os.replace(p, p.with_name(p.name + ".sim"))
                         result = "overwritten+renamed"
             except OSError as e:
                 result = (result + " (2nd step failed)") if result == "overwritten" else f"error: {e.__class__.__name__}"

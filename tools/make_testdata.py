@@ -1,11 +1,11 @@
 """
-Creates the dummy files we test on, plus the hidden canary files.
-Every file starts with MARKER, so the simulator can refuse to touch anything else.
+Creates the dummy files we test on, plus the hidden decoy ("canary") files.
+Every file starts with a DUMMY marker, so the attack imitator refuses to touch anything else.
 
-Run BEFORE starting main.py (otherwise creating canaries would trigger an alert):
-  python tools\\make_testdata.py            -> 60 text files in C:\\TestData\\docs + canaries
-  python tools\\make_testdata.py --count 200
-Running it again resets the files (and removes *.sim files left by the simulator).
+Run this BEFORE starting the detector, otherwise creating the decoys would cause an alert.
+  python tools\make_testdata.py            60 text files in the docs folder, plus the decoys
+  python tools\make_testdata.py --count 200
+Running it again resets everything (and removes *.sim files left by an attack).
 """
 import argparse
 import os
@@ -22,7 +22,7 @@ WORDS = ("invoice report meeting budget project student grade lecture network se
 
 
 def dummy_text(size):
-    """Readable, low-entropy text (about 4-5 bits/byte), like a normal document."""
+    """Plain readable text, like a normal document."""
     out = bytearray(MARKER)
     while len(out) < size:
         out += (" ".join(random.choices(WORDS, k=12)) + ".\r\n").encode()
@@ -32,7 +32,7 @@ def dummy_text(size):
 def hide(path):
     if os.name == "nt":
         import ctypes
-        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)   # FILE_ATTRIBUTE_HIDDEN
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)   # make it hidden
 
 
 def main():
@@ -44,9 +44,9 @@ def main():
     docs.mkdir(parents=True, exist_ok=True)
 
     import shutil
-    shutil.rmtree(C.WATCH_DIR / "benign_work", ignore_errors=True)   # leftovers from tools/benign.py
+    shutil.rmtree(C.WATCH_DIR / "benign_work", ignore_errors=True)   # leftovers of the normal-use test
     removed = 0
-    for p in C.WATCH_DIR.rglob("*.sim"):  # leftovers from tools/simulate.py --rename (incl. canaries)
+    for p in C.WATCH_DIR.rglob("*.sim"):  # leftovers of an earlier attack
         p.unlink()
         removed += 1
 
@@ -57,7 +57,7 @@ def main():
         p = C.WATCH_DIR / name
         if p.exists() and os.name == "nt":
             import ctypes
-            ctypes.windll.kernel32.SetFileAttributesW(str(p), 0x80)  # NORMAL, so we can overwrite it
+            ctypes.windll.kernel32.SetFileAttributesW(str(p), 0x80)  # unhide, so we can overwrite it
         p.write_bytes(dummy_text(30_000))
         hide(p)
 

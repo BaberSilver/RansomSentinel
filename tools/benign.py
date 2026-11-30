@@ -1,16 +1,16 @@
 """
-NORMAL user activity, to measure FALSE POSITIVES. Any alert while this runs is a false alarm.
-Everything happens inside C:\\TestData (its own 'benign_work' folder + appending a line to some dummy docs).
+Normal everyday activity, to check for FALSE ALARMS. Any alert while this runs is a mistake.
+Everything happens inside the protected folder, in its own "benign_work" folder:
 
-  1. edit and save 10 documents (append a line)
-  2. save 10 photos (JPEG header + random-looking data, like real photos)
+  1. edit and save 10 documents
+  2. save 10 photos
   3. zip 20 documents into an archive
   4. unzip that archive (20 new files at once)
-  5. save a .docx 5 times (docx files are zip = high entropy before AND after)
-  6. rename 5 files .txt -> .bak
-  7. copy 30 documents into a backup folder (bulk copy), then delete the backup
+  5. save a Word file 5 times
+  6. rename 5 files from .txt to .bak
+  7. copy 30 documents into a backup folder, then delete the copy
 
-Writes C:\\RansomSentinel\\benign_<time>.csv so tools\\results.py can count false alarms.
+It writes a small log so tools\results.py can count false alarms.
 """
 import csv
 import os
@@ -25,7 +25,7 @@ import config as C  # noqa: E402
 
 
 def main():
-    sys.stdout.reconfigure(line_buffering=True)   # keep the log even if the process is killed
+    sys.stdout.reconfigure(line_buffering=True)   # keep the output even if the program is stopped
     tag = sys.argv[sys.argv.index("--tag") + 1] if "--tag" in sys.argv else "benign"
     work = C.WATCH_DIR / "benign_work"
     if work.exists():
@@ -33,7 +33,7 @@ def main():
     (work / "photos").mkdir(parents=True)
     docs = sorted((C.WATCH_DIR / "docs").glob("document_*.txt"))
     if len(docs) < 30:
-        sys.exit("Need the dummy docs - run tools\\make_testdata.py first.")
+        sys.exit("The dummy documents are missing. Use Reset test files first.")
 
     C.DATA_DIR.mkdir(parents=True, exist_ok=True)
     log_path = C.DATA_DIR / f"benign_{time.strftime('%Y%m%d_%H%M%S')}.csv"
@@ -91,7 +91,7 @@ def main():
                              ("save a .docx 5 times", save_docx), ("rename 5 files to .bak", rename_bak),
                              ("copy 30 documents", bulk_copy), ("delete the backup copy", delete_backup)]:
             step(name, action)
-    shutil.rmtree(work, ignore_errors=True)        # tidy up so later tests don't see these files
+    shutil.rmtree(work, ignore_errors=True)        # tidy up so later tests start clean
     print("Done.")
 
 

@@ -1,13 +1,13 @@
 """
-Who is writing? A background thread samples every process's total written bytes
-once a second (psutil I/O counters) and keeps HISTORY seconds of deltas.
+Who is doing the damage? Once a second a background thread notes how much each running
+program has written to disk, and keeps the last minute of that.
 
-At alert time we pick the process whose recent write volume best MATCHES the size of
-the files that were just damaged (a ransomware process writes roughly as many bytes as
-the files it encrypts). Just picking the biggest writer was not enough: in our slow
-tests a browser component (msedgewebview2.exe, ~3.7 MB) out-wrote the simulator (~0.2 MB).
+When an alert fires, the program whose recent writing best MATCHES the size of the damaged
+files is the suspect (ransomware writes about as much as the files it scrambles). Simply
+blaming the biggest writer was not enough: in one test a browser component wrote far more
+than the attacker.
 
-Processes are identified by (pid, create_time), because Windows quickly re-uses PIDs.
+A program is identified by its number plus its start time, because Windows re-uses numbers quickly.
 """
 import collections
 import os
@@ -24,9 +24,9 @@ class WriteSampler:
         self.never_suspend = never_suspend
         self.my_pid = os.getpid()
         self._lock = threading.Lock()
-        self._samples = collections.deque()   # (time, {(pid, ctime): bytes written since previous sample})
-        self.names = {}                       # (pid, ctime) -> name
-        self._last = {}                       # (pid, ctime) -> write counter at the previous sample
+        self._samples = collections.deque()   # (time, how much each program wrote since the last look)
+        self.names = {}
+        self._last = {}                       # each program's total at the last look
         self._first_round = True
 
     def start(self):
@@ -40,13 +40,12 @@ class WriteSampler:
 
     @staticmethod
     def _bytes(io):
-        # Windows: write_bytes counts at write() time. Linux: write_bytes only counts when the
-        # cache is flushed to disk, so use write_chars there (only used for testing on Ubuntu).
+        # On Linux (only used for testing) the plain counter lags behind, so use the other one there.
         return getattr(io, "write_chars", None) or io.write_bytes
 
     def sample(self):
-        """Full sample of every process (the background thread does this once a second).
-        Can take ~1 s on the 32-bit VM, so it is NOT done at alert time any more."""
+        """Look at every program. Done once a second in the background, because it can take
+        about a second on the VM, which is too slow to do when an alert fires."""
         t = time.time()
         readings = []
         for p in psutil.process_iter(["pid", "name", "io_counters", "create_time"]):
@@ -57,9 +56,8 @@ class WriteSampler:
         self._store(t, readings, full=True)
 
     def refresh(self, since):
-        """Fresh numbers at alert time, cheaply: re-read only the processes that wrote something
-        since `since`, plus processes that started after the last full sample (a just-started
-        attacker). Takes milliseconds, while a full sample takes ~1 s on the 32-bit VM."""
+        """Quick fresh numbers when an alert fires: only programs that wrote recently, plus any
+        that just started (the attacker may be brand new). Takes milliseconds."""
         t = time.time()
         with self._lock:
             known = {pid for pid, _ in self._last}
@@ -74,7 +72,7 @@ class WriteSampler:
                 p = psutil.Process(pid)
                 with p.oneshot():
                     ct = p.create_time()
-                    if ctime is not None and abs(ct - ctime) > 1:     # PID re-used by another process
+                    if ctime is not None and abs(ct - ctime) > 1:     # the number now belongs to another program
                         continue
                     readings.append(((pid, ctime if ctime is not None else ct), p.name(),
                                      self._bytes(p.io_counters())))
@@ -93,12 +91,12 @@ class WriteSampler:
                     if wb > prev:
                         deltas[key] = wb - prev
                 elif not self._first_round and wb > 0:
-                    # A process that started since the last sample: everything it wrote is new.
+                    # A program that just started: everything it wrote counts.
                     deltas[key] = wb
                 self._last[key] = max(prev or 0, wb)
             if full:
                 seen = {key for key, _, _ in readings}
-                for key in list(self._last):       # forget processes that exited
+                for key in list(self._last):       # forget programs that have closed
                     if key not in seen:
                         del self._last[key]
                 self._first_round = False
@@ -107,7 +105,7 @@ class WriteSampler:
                 self._samples.popleft()
 
     def written(self, since):
-        """{(pid, ctime): bytes written since time `since`}"""
+        """How much each program wrote since the given time."""
         totals = collections.Counter()
         with self._lock:
             for t, deltas in self._samples:
@@ -117,8 +115,8 @@ class WriteSampler:
 
     def suspects(self, since, expected_bytes, min_bytes, top_n=3):
         """
-        [(pid, ctime, name, bytes_written, match)] best first.
-        match = how close the process's writes are to `expected_bytes` (1.0 = equal, 0 = nothing alike).
+        The most likely programs, best first. "match" says how close a program's writing is to
+        the size of the damaged files: 1.0 means equal, 0 means nothing alike.
         """
         result = []
         for (pid, ctime), w in self.written(since).items():

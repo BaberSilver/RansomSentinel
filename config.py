@@ -1,70 +1,89 @@
 """
-All settings in one place. Change numbers here, not inside the code.
-The weights and thresholds are STARTING values - tune them from test runs
-and record why you chose the final values (that goes in the report).
+All settings live here. Change numbers here, not inside the other files.
+The numbers are the ones we settled on after testing. The Settings tab in the app can also
+change the main ones and saves them in settings.json.
 """
 import os
 from pathlib import Path
 
-# ---------------------------------------------------------------- paths
-# (the RS_* environment variables are only for testing somewhere else; normally leave them unset)
-WATCH_DIR = Path(os.environ.get("RS_WATCH_DIR", r"C:\TestData"))        # folder we protect
-DATA_DIR = Path(os.environ.get("RS_DATA_DIR", r"C:\RansomSentinel"))    # local disk (SQLite must NOT live in the VirtualBox shared folder)
+# ---------------------------------------------------------------- folders
+# The RS_* environment variables are only for trying things out somewhere else.
+WATCH_DIR = Path(os.environ.get("RS_WATCH_DIR", r"C:\TestData"))        # the folder we protect
+DATA_DIR = Path(os.environ.get("RS_DATA_DIR", r"C:\RansomSentinel"))    # must be on the VM's own disk, not a shared folder
 DB_PATH = DATA_DIR / "events.db"
-STATUS_PATH = DATA_DIR / "status.json"                                   # calm/score state read by recovery_agent.py
-DASHBOARD_URL = os.environ.get("RS_DASHBOARD_URL", "http://192.168.56.1:8000").strip()
+STATUS_PATH = DATA_DIR / "status.json"                                   # lets the backup agent know if things are calm
 
-# ---------------------------------------------------------------- change detection
-POLL_INTERVAL = 0.5          # seconds; polling was the only mode that was fast and complete on our VM.
-                             # 1.0 s lost 6-9 files in fast attacks (5 files/s); 0.5 s halves the wait.
+# ---------------------------------------------------------------- watching
+POLL_INTERVAL = 0.5          # seconds between folder checks (1 second missed too many files in fast attacks)
 
-# ---------------------------------------------------------------- signals
-ENTROPY_SAMPLE_BYTES = 64 * 1024   # read only the first 64 KB of a file
-HIGH_ENTROPY = 7.5                 # bits per byte; encrypted/random data is close to 8
-ENTROPY_JUMP = 1.5                 # a jump this big on an EXISTING file is suspicious
-RATE_WINDOW = 10                   # seconds for the change-rate signal
-RATE_THRESHOLD = 20                # distinct files changed inside RATE_WINDOW
+# ---------------------------------------------------------------- warning signs
+ENTROPY_SAMPLE_BYTES = 64 * 1024   # only the first 64 KB of a file is checked
+HIGH_ENTROPY = 7.5                 # "randomness" score (0-8). Scrambled data is close to 8
+ENTROPY_JUMP = 1.5                 # an existing file getting this much more random is suspicious
+RATE_WINDOW = 10                   # seconds used for counting changed files
+RATE_THRESHOLD = 20                # this many different files changed inside that time is suspicious
 
-# Canary (decoy) files: hidden, names sort first, never opened by a real user.
+# Decoy files: hidden, sort first, and no real person ever opens them.
 CANARY_NAMES = {"!0000_accounts_backup.txt", "!0000_passwords_old.txt"}
 
 # ---------------------------------------------------------------- risk score
-SCORE_WINDOW = 10            # seconds of points that count towards the score
+SCORE_WINDOW = 10            # points older than this many seconds stop counting
 WEIGHTS = {
-    "canary": 50,            # any change to a canary file
-    "entropy_jump": 10,      # an existing file jumped to near-random content
-    "new_high_entropy": 0,   # a NEW high-entropy file (0 = ignore: copying photos/zips must not alarm)
-    "type_mismatch": 10,     # magic bytes no longer match the extension, or extension changed
-    "rate": 20,              # too many distinct files changed in RATE_WINDOW
+    "canary": 50,            # a decoy file was touched
+    "entropy_jump": 10,      # an existing file suddenly looks scrambled
+    "new_high_entropy": 0,   # a NEW random-looking file scores nothing (copying photos or zips is normal)
+    "type_mismatch": 10,     # the file no longer matches its type, or its ending was changed
+    "rate": 20,              # too many files changed at once
 }
 ALERT_THRESHOLD = 60
 ALERT_COOLDOWN = 15          # seconds before another alert can fire
 
-# Slow-attack rule: a 1 file / 2 s attack only reaches ~50 points per 10 s and slipped under
-# the threshold in our tests, so we also alert on many entropy jumps over a longer window.
+# A very slow attack never reaches 60 points in 10 seconds, so many scrambled files
+# over a longer time also raise an alert.
 SLOW_WINDOW = 60             # seconds
-SLOW_JUMPS = 8               # entropy jumps inside SLOW_WINDOW
+SLOW_JUMPS = 8               # scrambled files inside that time
 
-# ---------------------------------------------------------------- attribution / response
-SAMPLE_EVERY = 1.0           # seconds between psutil write-counter samples
-HISTORY = 60                 # seconds of samples kept (long enough for the slow-attack rule)
-ATTRIB_WINDOW = 5            # seconds of samples used to pick the suspect
-MIN_SUSPECT_BYTES = 16 * 1024   # ignore processes that wrote less than this (they were blamed with "0KB")
-MIN_MATCH = 0.3              # a suspect's writes must be at least this close to the damaged files' size
-CONFIDENT_MATCH = 0.5        # act at once if the best match is this good...
-MATCH_MARGIN = 0.3           # ...and this far ahead of the second-best process (else keep watching)
-ATTRIB_RETRY = 5             # seconds to keep retrying if no good suspect yet (alert can fire on the 1st canary)
-DRY_RUN = True               # True = only print who WOULD be suspended (keep True until Week B)
+# ---------------------------------------------------------------- finding and stopping the culprit
+SAMPLE_EVERY = 1.0           # seconds between checks of how much each program has written
+HISTORY = 60                 # seconds of that history we keep
+ATTRIB_WINDOW = 5            # seconds of history used to pick the culprit
+MIN_SUSPECT_BYTES = 16 * 1024   # ignore programs that wrote almost nothing
+MIN_MATCH = 0.3              # a suspect must have written at least this close to the damaged files' size
+CONFIDENT_MATCH = 0.5        # act at once when the best match is this good...
+MATCH_MARGIN = 0.3           # ...and this far ahead of the second best (otherwise keep watching)
+ATTRIB_RETRY = 5             # seconds to keep looking if no clear culprit yet
+DRY_RUN = True               # True = only say who WOULD be frozen. The Start button decides live or dry.
 
-# Never suspend these: freezing them would freeze Windows (fail-safe).
+# Never freeze these: stopping them would stop Windows itself.
 NEVER_SUSPEND = {
     "system", "system idle process", "registry", "memory compression", "smss.exe",
     "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
     "svchost.exe", "dwm.exe", "explorer.exe", "taskhostw.exe", "wmiprvse.exe",
     "msmpeng.exe", "nissrv.exe", "searchindexer.exe", "searchprotocolhost.exe",
     "searchfilterhost.exe", "sihost.exe", "fontdrvhost.exe", "conhost.exe",
-    "vboxservice.exe", "vboxtray.exe",          # VirtualBox Guest Additions (VM only)
-    "tiworker.exe", "trustedinstaller.exe",     # Windows Update / servicing (TiWorker was once blamed)
+    "vboxservice.exe", "vboxtray.exe",          # VirtualBox helpers (only in the VM)
+    "tiworker.exe", "trustedinstaller.exe",     # Windows Update
     "usocoreworker.exe", "mousocoreworker.exe", "compattelrunner.exe", "spoolsv.exe",
     "audiodg.exe", "runtimebroker.exe", "smartscreen.exe", "securityhealthservice.exe",
 }
+
+
+# ---------------------------------------------------------------- settings saved from the app
+def _load_saved_settings():
+    import json
+    try:
+        saved = json.loads((DATA_DIR / "settings.json").read_text())
+    except (OSError, ValueError):
+        return
+    for key, name, kind in (("alert_threshold", "ALERT_THRESHOLD", int), ("slow_jumps", "SLOW_JUMPS", int),
+                            ("poll_interval", "POLL_INTERVAL", float), ("match_margin", "MATCH_MARGIN", float)):
+        if key in saved:
+            try:
+                globals()[name] = kind(saved[key])
+            except (TypeError, ValueError):
+                pass
+    if "watch_dir" in saved and "RS_WATCH_DIR" not in os.environ:
+        globals()["WATCH_DIR"] = Path(saved["watch_dir"])
+
+
+_load_saved_settings()

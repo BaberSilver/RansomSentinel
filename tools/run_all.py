@@ -1,18 +1,16 @@
 """
-Runs the WHOLE test plan by itself - no juggling of windows, no Ctrl+C, no taskkill.
+Runs the whole test plan by itself: no extra windows, no Ctrl+C, nothing to kill.
 
-For every scenario it: resets the test files -> starts main.py (logging to a file) ->
-runs the simulator (or the benign activity) -> kills the simulator if it was suspended ->
-stops main.py. At the end it runs tools\\results.py --all and prints the SUMMARY.
+For each scenario it resets the test files, starts the detector, runs an attack (or normal
+activity), ends the attacker if it was frozen, and stops the detector. At the end it prints a summary.
 
-  python tools\\run_all.py              dry run (nothing suspended)   ~6 min
-  python tools\\run_all.py --live       really suspends               ~6 min
-  python tools\\run_all.py --live --repeat 3     every scenario 3 times (better averages)
-  python tools\\run_all.py --only benign         just the false-positive runs
+  python tools\run_all.py                 dry run (nothing is frozen)
+  python tools\run_all.py --live          really freezes
+  python tools\run_all.py --live --repeat 3     every scenario 3 times, for better averages
+  python tools\run_all.py --only benign         just the normal-use runs
 
-Old results are moved to C:\\RansomSentinel\\old_runs\\<time>\\ first (use --keep to add to them).
-Each run's full output is in C:\\RansomSentinel\\logs\\  (open these when something looks wrong).
-Don't click inside other console windows while it runs; this one is safe.
+Old results are moved to an old_runs folder first (use --keep to add to them).
+Each run's full output is saved in the logs folder.
 """
 import argparse
 import shutil
@@ -30,7 +28,7 @@ from main import disable_quickedit  # noqa: E402
 
 PY = sys.executable
 
-#            name                         simulator options                                   seconds it takes
+# name, attack options, and roughly how many seconds it takes
 SCENARIOS = [
     ("fast in-place",             [],                                                      11),
     ("fast rename",               ["--rename"],                                            11),
@@ -50,7 +48,7 @@ def kill_tree(pid):
         parent = psutil.Process(pid)
         for p in parent.children(recursive=True) + [parent]:
             try:
-                p.kill()                          # works on suspended processes too
+                p.kill()                          # also works on frozen programs
             except psutil.Error:
                 pass
     except psutil.Error:
@@ -91,7 +89,7 @@ def one_run(n, name, sim_args, seconds, live, logs):
         kill_tree(main.pid)
         print(f"main.py did not start - see {main_log}")
         return
-    time.sleep(2.5)                                # let the write sampler take its first samples
+    time.sleep(2.5)                                # give the detector a moment to settle
 
     cmd = ([PY, "tools/benign.py"] if sim_args is None else [PY, "tools/simulate.py"] + sim_args) + ["--tag", name]
     with open(sim_log, "w") as sl:
@@ -100,7 +98,7 @@ def one_run(n, name, sim_args, seconds, live, logs):
         sim.wait(timeout=seconds + 8)
         ended = "finished"
     except subprocess.TimeoutExpired:
-        kill_tree(sim.pid)                         # it was suspended by RansomSentinel (or hung)
+        kill_tree(sim.pid)                         # it was frozen by RansomSentinel (or stuck)
         ended = "frozen -> killed"
     try:
         main.wait(timeout=seconds + 30)

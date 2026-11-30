@@ -1,15 +1,15 @@
 """
-Recovery store: the pieces shared by recovery_agent.py (makes backups) and tools\\restore.py (puts them back).
+Shared by the backup agent (makes backups) and the restore tool (puts files back).
 
-Layout of the store (C:\\RecoveryStore, readable only by the sentinel-svc account and SYSTEM):
+The backup folder (C:\\RecoveryStore by default, openable only by one secure user and Windows) holds:
 
-  manifest.db            SQLite: one row per backed-up VERSION of a file (path, SHA-256, size, time, entropy)
-  objects\\ab\\<sha256>    the backed-up file contents, named by their own SHA-256 (never overwritten)
-  quarantine\\<run>\\...   encrypted leftovers (x.txt.sim) moved out of the protected folder by restore.py
+  manifest.db            one row per saved version of a file (name, fingerprint, size, time)
+  objects\\ab\\<hash>      the saved contents, named after their own fingerprint (SHA-256)
+  quarantine\\<run>\\...   scrambled leftovers (x.txt.sim) moved out of the protected folder by a restore
   reports\\               one report per restore
 
-A file is stored under its SHA-256, so a version can never be overwritten by a later one, and the
-name itself proves what the content must be (restore.py re-hashes it before using it).
+Because a file is saved under its own fingerprint, a saved version can never be overwritten by a
+later one, and the restore tool can check a copy is untouched before using it.
 """
 import hashlib
 import json
@@ -22,16 +22,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as C  # noqa: E402
 
-# ---------------------------------------------------------------- settings (recovery part)
+# ---------------------------------------------------------------- settings
 STORE_DIR = Path(os.environ.get("RS_STORE_DIR", r"C:\RecoveryStore"))
-STATUS_PATH = C.DATA_DIR / "status.json"     # optional: written by the detector (see RECOVERY.md)
-AGENT_POLL = 2.0             # seconds between backup passes
-KEEP_VERSIONS = 3            # versions kept per file
-CALM_AFTER_ALERT = 30        # no backups until this many seconds after the last alert
-CALM_SCORE = 30              # ...and none while the risk score is this high or higher
-SETTLE_SECONDS = 1.0         # a file changed less than this long ago may still be being written
-STATUS_STALE = C.SCORE_WINDOW   # a score older than the score window has already decayed to 0
-SUSPICIOUS_EXT = {".sim", ".locked", ".encrypted", ".enc", ".crypt", ".crypted"}   # never backed up
+STATUS_PATH = C.DATA_DIR / "status.json"     # written by the detector
+AGENT_POLL = 2.0             # seconds between backup rounds
+KEEP_VERSIONS = 3            # how many old versions of each file we keep
+CALM_AFTER_ALERT = 30        # no backups for this many seconds after an alert
+CALM_SCORE = 30              # ...and none while the risk score is this high
+SETTLE_SECONDS = 1.0         # a file changed this recently may still be being written
+STATUS_STALE = C.SCORE_WINDOW   # an older score has already faded to zero
+SUSPICIOUS_EXT = {".sim", ".locked", ".encrypted", ".enc", ".crypt", ".crypted"}   # ransomware-style endings: never backed up
 
 
 def object_path(store, sha):
@@ -54,22 +54,22 @@ def clock(ts):
 
 
 def set_hidden(path, hidden):
-    """Canary files are hidden; a hidden file cannot be opened for writing on Windows."""
+    """The decoy files are hidden, and Windows will not let you overwrite a hidden file, so unhide to restore."""
     if os.name == "nt":
         import ctypes
         ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02 if hidden else 0x80)
 
 
-# ---------------------------------------------------------------- manifest
+# ---------------------------------------------------------------- list of saved versions
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS versions (
     id INTEGER PRIMARY KEY,
-    relpath TEXT NOT NULL,      -- path inside the protected folder, e.g. docs\\document_001.txt
+    relpath TEXT NOT NULL,      -- path inside the protected folder
     sha256 TEXT NOT NULL,
     size INTEGER,
-    mtime_ns INTEGER,           -- modification time of the original when it was copied
-    entropy REAL,               -- entropy of its first 64 KB at backup time
-    backed_up_ts REAL           -- unix time of the backup
+    mtime_ns INTEGER,           -- when the original was last changed
+    entropy REAL,               -- how random the file looked when saved
+    backed_up_ts REAL           -- when it was saved
 );
 CREATE INDEX IF NOT EXISTS versions_path ON versions (relpath, backed_up_ts);
 """
@@ -89,7 +89,7 @@ class Manifest:
                                  (relpath,)).fetchone()
 
     def version_before(self, relpath, ts):
-        """The newest version backed up strictly before time `ts` (None = no good backup)."""
+        """The newest version saved before the given time (None = there is no good copy)."""
         return self.conn.execute("SELECT * FROM versions WHERE relpath=? AND backed_up_ts < ? "
                                  "ORDER BY backed_up_ts DESC, id DESC LIMIT 1", (relpath, ts)).fetchone()
 
@@ -108,7 +108,7 @@ class Manifest:
         self.prune(relpath)
 
     def prune(self, relpath):
-        """Keep only the newest KEEP_VERSIONS versions of a file; delete stored contents nobody uses any more."""
+        """Keep only the newest few versions of a file and delete saved contents nobody uses any more."""
         old = self.conn.execute("SELECT id, sha256 FROM versions WHERE relpath=? ORDER BY backed_up_ts DESC, id DESC "
                                 "LIMIT -1 OFFSET ?", (relpath, KEEP_VERSIONS)).fetchall()
         for row in old:
@@ -126,14 +126,13 @@ class Manifest:
         self.conn.close()
 
 
-# ---------------------------------------------------------------- is it calm?
+# ---------------------------------------------------------------- is it calm right now?
 def read_state(now=None):
     """
-    Where does the detector stand? Returns (score, last_alert_ts, source), or None if nothing is available.
-    1. status.json (written by the detector: {"ts": ..., "score": ..., "last_alert_ts": ...})
-    2. else the detector's own events.db (read-only): last alert + score after the last event
-    A score older than STATUS_STALE seconds has decayed to 0 (the detector only keeps 10 s of points).
-    Returns ("error", ...) if a source exists but could not be read right now (treat as NOT calm).
+    How is the detector doing? Returns (score, time of last alert, where we learned it), or None if unknown.
+    It reads status.json, and if that is missing, the detector's own log (read-only).
+    A score older than a few seconds has already faded to zero.
+    "error" as the score means the information exists but could not be read right now (counts as NOT calm).
     """
     now = now or time.time()
     try:
@@ -159,7 +158,7 @@ def read_state(now=None):
 
 
 def is_calm(now=None):
-    """(calm?, why). No status source at all = calm (the detector may simply not be running)."""
+    """Is it safe to back up now? Returns (yes/no, why). If there is no information at all we assume yes."""
     now = now or time.time()
     state = read_state(now)
     if state is None:
@@ -175,7 +174,7 @@ def is_calm(now=None):
 
 
 def last_alert_ts():
-    """Time of the newest alert in the detector's events.db, or None."""
+    """When the newest alert happened, from the detector's log, or None."""
     try:
         conn = sqlite3.connect(C.DB_PATH.as_uri() + "?mode=ro", uri=True, timeout=5)
         try:

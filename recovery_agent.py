@@ -1,21 +1,17 @@
 """
-RansomSentinel recovery agent: keeps a known-good copy of every protected file in the recovery store.
+The backup agent. It keeps a good copy of every protected file in the backup folder.
 
-Run it as the sentinel-svc account (the only account that can open C:\\RecoveryStore):
-  runas /user:sentinel-svc "cmd /k cd /d C:\\RansomSentinel && venv\\Scripts\\python.exe recovery_agent.py"
-
+Best run as the secure backup user (the app has a button for that), since only that user can open the folder:
   python recovery_agent.py              run until Ctrl+C
-  python recovery_agent.py --once       one backup pass, then stop
-  python recovery_agent.py --force      ignore the 'calm' check (testing only)
+  python recovery_agent.py --once       one round of backups, then stop
+  python recovery_agent.py --force      back up even when not calm (testing only)
 
-Rules that keep the backups clean (otherwise an attack would overwrite the good copies):
-  1. Back up ONLY while things are calm: no alert in the last 30 s and risk score under 30
-     (read from status.json, or from the detector's events.db).
-  2. Never back up a file that now looks encrypted: entropy >= 7.5 and a jump of >= 1.5 over the
-     file's previous backup (same numbers as the detector's entropy-jump signal).
-  3. Never back up files with ransomware-style extensions (.sim, .locked, ...).
-  4. Every version is stored under its SHA-256, so an old version is never overwritten.
-     The last 3 versions of each file are kept. Deleted files stay in the store.
+Rules that keep the backups clean, so an attack can never overwrite the good copies:
+  1. Back up ONLY while things are calm: no alert in the last 30 seconds and a low risk score.
+  2. Never back up a file that suddenly looks scrambled.
+  3. Never back up files with ransomware-style endings (.sim, .locked, ...).
+  4. Every version is saved under its own fingerprint, so an old version is never overwritten.
+     The last 3 versions of each file are kept, and deleted files stay in the backup.
 """
 import argparse
 import hashlib
@@ -29,7 +25,6 @@ from pathlib import Path
 import config as C
 import recovery_common as R
 from signals import file_entropy
-from telemetry import DashboardSender
 
 
 class Agent:
@@ -37,19 +32,16 @@ class Agent:
         self.manifest = R.Manifest(store_dir)
         self.store = Path(store_dir)
         self.force = force
-        self.skipped = {}            # relpath -> (size, mtime_ns) of a file we refused, so we say it only once
+        self.skipped = {}            # files we refused, so we only say so once
         self.paused_reason = None
-        self.sender = DashboardSender(C.DASHBOARD_URL)
-        self._pass_events = []
-        self._last_report_ts = 0.0
 
     def log(self, msg):
         print(f"{R.clock(time.time())} {msg}", flush=True)
 
-    # ------------------------------------------------------------ one backup pass
+    # ------------------------------------------------------------ one round of backups
     def backup_pass(self):
-        """Look at every file in the protected folder; back up the new and changed ones.
-        Returns (backed_up, unchanged, refused)."""
+        """Go through the protected folder and back up new and changed files.
+        Returns how many were backed up, unchanged, and refused."""
         backed = unchanged = refused = 0
         now = time.time()
         for dirpath, _, files in os.walk(C.WATCH_DIR):
@@ -65,7 +57,7 @@ class Agent:
                     unchanged += 1
                     continue
                 if now - st.st_mtime < R.SETTLE_SECONDS:
-                    continue                                     # maybe still being written: next pass
+                    continue                                     # may still be being written: next round
                 key = (st.st_size, st.st_mtime_ns)
                 if self.skipped.get(rel) == key:
                     refused += 1
@@ -77,7 +69,7 @@ class Agent:
                     continue
                 entropy = file_entropy(path, C.ENTROPY_SAMPLE_BYTES)
                 if entropy is None:
-                    continue                                     # locked or gone: next pass
+                    continue                                     # locked or gone: next round
                 prior = latest["entropy"] if latest is not None else None
                 if entropy >= C.HIGH_ENTROPY and prior is not None and entropy - prior >= C.ENTROPY_JUMP:
                     self.refuse(rel, key, f"looks encrypted (entropy {prior:.2f} -> {entropy:.2f})")
@@ -91,16 +83,10 @@ class Agent:
 
     def refuse(self, rel, key, why):
         self.skipped[rel] = key
-        self._pass_events.append({
-            "ts": time.time(),
-            "kind": "refused",
-            "relpath": rel,
-            "reason": why,
-        })
         self.log(f"NOT backed up: {rel} - {why}")
 
     def copy_in(self, path, rel, st, entropy, latest):
-        """Copy the file into the store (hashing while copying). Returns 'new', 'same' or None."""
+        """Copy the file into the backup folder, fingerprinting it on the way. Returns 'new', 'same' or None."""
         tmp = None
         try:
             fd, tmp = tempfile.mkstemp(dir=self.store / "objects", prefix="incoming_")
@@ -117,28 +103,20 @@ class Agent:
             self.drop(tmp)
             return None
         if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
-            self.drop(tmp)                                       # changed while we copied: next pass
+            self.drop(tmp)                                       # it changed while we copied: next round
             return None
         sha = h.hexdigest()
-        if latest is not None and latest["sha256"] == sha:       # only the timestamp changed
+        if latest is not None and latest["sha256"] == sha:       # same content, only the date changed
             self.drop(tmp)
             self.manifest.touch(latest["id"], st.st_size, st.st_mtime_ns)
             return "same"
         dest = R.object_path(self.store, sha)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.exists():
-            self.drop(tmp)                                       # same content already stored
+            self.drop(tmp)                                       # this exact content is already saved
         else:
             shutil.move(tmp, dest)
         self.manifest.add(rel, sha, st.st_size, st.st_mtime_ns, entropy, time.time())
-        self._pass_events.append({
-            "ts": time.time(),
-            "kind": "backed_up",
-            "relpath": rel,
-            "size": st.st_size,
-            "sha256": sha,
-            "entropy": round(entropy, 2),
-        })
         self.log(f"backed up {rel}  ({st.st_size // 1024} KB, sha256 {sha[:12]}..., H={entropy:.2f})")
         return "new"
 
@@ -150,48 +128,22 @@ class Agent:
         except OSError:
             pass
 
-    def _emit_status(self, state, reason, backed=0, unchanged=0, refused=0):
-        n = self.manifest.conn.execute("SELECT COUNT(DISTINCT relpath) FROM versions").fetchone()[0]
-        v = self.manifest.conn.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
-        events = self._pass_events
-        self._pass_events = []
-        self._last_report_ts = time.time()
-        self.sender.send("/api/backup-status", {
-            "ts": self._last_report_ts,
-            "state": state,
-            "reason": reason,
-            "files_protected": n,
-            "versions_stored": v,
-            "backed_up": backed,
-            "unchanged": unchanged,
-            "refused": refused,
-            "events": events,
-        })
-
     # ------------------------------------------------------------ main loop
     def step(self):
-        self._pass_events = []
         calm, why = (True, "forced") if self.force else R.is_calm()
         now = time.time()
         if not calm:
-            state_changed = self.paused_reason is None
-            if state_changed:
+            if self.paused_reason is None:
                 self.log(f"PAUSED - not calm ({why}). No backups until things settle.")
-                self._pass_events.append({"ts": now, "kind": "paused", "reason": why})
             self.paused_reason = why
-            if state_changed or now - self._last_report_ts >= 10:
-                self._emit_status("paused", why)
             return
         resumed = self.paused_reason is not None
         if resumed:
             self.log(f"RESUMED - calm again ({why}).")
-            self._pass_events.append({"ts": now, "kind": "resumed", "reason": why})
             self.paused_reason = None
         backed, unchanged, refused = self.backup_pass()
         if backed or refused:
             self.log(f"pass done: {backed} backed up, {unchanged} unchanged, {refused} refused")
-        if resumed or backed or refused or now - self._last_report_ts >= 10:
-            self._emit_status("calm", why, backed, unchanged, refused)
 
     def run(self, once=False):
         who = os.environ.get("USERNAME", "?")
@@ -209,7 +161,6 @@ class Agent:
         finally:
             n = self.manifest.conn.execute("SELECT COUNT(DISTINCT relpath) FROM versions").fetchone()[0]
             v = self.manifest.conn.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
-            self.sender.close()
             self.manifest.close()
             self.log(f"Stopped. Store holds {v} versions of {n} files.")
 
@@ -218,16 +169,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="one backup pass, then stop")
     ap.add_argument("--force", action="store_true", help="ignore the calm check (testing only)")
-    ap.add_argument("--dashboard", help="dashboard API base URL (overrides RS_DASHBOARD_URL)")
-    ap.add_argument("--no-dashboard", action="store_true", help="disable dashboard telemetry")
     args = ap.parse_args()
-    if args.no_dashboard:
-        C.DASHBOARD_URL = ""
-    elif args.dashboard:
-        C.DASHBOARD_URL = args.dashboard.strip()
     try:
         agent = Agent(R.STORE_DIR, force=args.force)
     except OSError as e:
         sys.exit(f"Cannot open the recovery store {R.STORE_DIR}: {e}\n"
-                 "Run this as the sentinel-svc account (see RECOVERY.md).")
+                 "Run this as the secure backup user.")
     agent.run(once=args.once)

@@ -1,13 +1,11 @@
 """
-RansomSentinel - main loop.
+The detector. It watches the folder, scores every change, raises an alert when the score is
+high, finds the program responsible and freezes it.
 
-  monitor (polling) --> queue --> [signals -> risk score -> SQLite] --> alert -> suspect -> (response)
-
-Run in the Windows VM, Command Prompt AS ADMINISTRATOR, venv active:
-  cd /d C:\\RansomSentinel
-  python main.py                 dry run (only prints who it would suspend)
-  python main.py --live          really suspends the suspect
-  python main.py --run-for 30    stops by itself after 30 s (used by tools\\run_all.py)
+Normally the app's Start button runs this. By hand, in a window opened as Administrator:
+  python main.py                 dry run (only says who it would freeze)
+  python main.py --live          really freezes the suspect
+  python main.py --run-for 30    stops by itself after 30 seconds
 Stop with Ctrl+C.
 """
 import argparse
@@ -25,8 +23,7 @@ from monitor import start_monitor
 from scoring import RiskScore
 from signals import (ChangeRate, EntropyBaseline, extension_changed, file_entropy,
                      is_canary, magic_mismatch)
-from store import Store
-from telemetry import DashboardSender, write_status
+from store import Store, write_status
 
 
 def clock(ts):
@@ -34,16 +31,16 @@ def clock(ts):
 
 
 def disable_quickedit():
-    """Windows CMD 'QuickEdit': one click in the window PAUSES the program until Esc is pressed.
-    That froze the detector for ~59 s in one test (the attack finished meanwhile). Turn it off."""
+    """In a Windows command window, one click pauses the program until Esc is pressed. That once
+    froze the detector for almost a minute during a test, so we switch that behaviour off."""
     if os.name != "nt":
         return
     import ctypes
     k = ctypes.windll.kernel32
-    handle = k.GetStdHandle(-10)                       # standard input
+    handle = k.GetStdHandle(-10)
     mode = ctypes.c_uint32()
     if k.GetConsoleMode(handle, ctypes.byref(mode)):
-        k.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)   # QUICK_EDIT off, EXTENDED_FLAGS on
+        k.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)
 
 
 class Detector:
@@ -53,11 +50,10 @@ class Detector:
         self.rate = ChangeRate(C.RATE_WINDOW)
         self.score = RiskScore(C.SCORE_WINDOW, keep=C.SLOW_WINDOW)
         self.sampler = WriteSampler(C.SAMPLE_EVERY, C.HISTORY, C.NEVER_SUSPEND)
-        self.damaged = deque()        # (time, size) of files that scored points, for attribution
-        self.pending = None           # alert still waiting for a good suspect
+        self.damaged = deque()        # recently damaged files and their sizes
+        self.pending = None           # an alert still looking for its suspect
         self.last_rate_points = 0.0
         self.last_alert = 0.0
-        self.sender = DashboardSender(C.DASHBOARD_URL)
 
     # ------------------------------------------------------------ one file event
     def handle(self, ev):
@@ -80,16 +76,16 @@ class Detector:
             random_now = entropy is not None and entropy >= C.HIGH_ENTROPY
             if ev.action == "moved":
                 self.baseline.move(ev.path, ev.dest)
-                # A new extension only counts if the content is now random-looking:
-                # renaming notes.txt -> notes.bak is normal, notes.txt -> notes.txt.locked (encrypted) is not.
+                # A new ending only counts if the content now looks scrambled:
+                # notes.txt -> notes.bak is normal, notes.txt -> notes.txt.locked (scrambled) is not.
                 if extension_changed(ev.path, ev.dest) and random_now:
                     add("type_mismatch", path)
 
             if entropy is not None:
                 old = self.baseline.get(path)
                 if old is None and ev.action == "created":
-                    # report.docx.locked appears: is it a copy/rename of report.docx (maybe just deleted)?
-                    # On Windows, polling often reports a rename as deleted + created, not 'moved'.
+                    # report.docx.locked appeared: is it a renamed copy of report.docx (maybe just deleted)?
+                    # Windows often reports a rename as "deleted" plus "created".
                     original = os.path.splitext(path)[0]
                     prev = self.baseline.previous(original, now) if os.path.splitext(original)[1] else None
                     if prev is not None:
@@ -119,20 +115,10 @@ class Detector:
                 self.damaged.popleft()
         self.store.log_event(now, ev.action, ev.path, ev.dest, entropy, total - before, total)
         write_status(C.STATUS_PATH, total, self.last_alert or None)
-        self.sender.send("/api/event", {
-            "ts": now,
-            "action": ev.action,
-            "path": ev.path,
-            "dest": ev.dest,
-            "entropy": entropy,
-            "points": total - before,
-            "score": total,
-        })
         ent_txt = f"{entropy:4.2f}" if entropy is not None else "  - "
         print(f"{clock(now)} {ev.action:<8} H={ent_txt} +{total - before:<3} score={total:<4} {path}")
 
-        # Only a suspicious event can trigger an alert (otherwise e.g. make_testdata.py re-creating
-        # files right after a run would alert on the old points).
+        # Only a suspicious event can start an alert, so old points never cause one by themselves.
         slow = self.score.count("entropy_jump", now, C.SLOW_WINDOW) >= C.SLOW_JUMPS
         if total > before and (total >= C.ALERT_THRESHOLD or slow) \
                 and now - self.last_alert >= C.ALERT_COOLDOWN and self.pending is None:
@@ -150,40 +136,28 @@ class Detector:
         print(f"ALERT {clock(now)}  score={total}  reasons={reasons}")
         print(f"files involved: {len(files_involved)}")
         print("!" * 70)
-        # Compare process writes from the FIRST damaged file of this alert (for a slow attack up to
-        # ~60 s back). A longer window separates a slow attacker from apps that write in bursts.
+        # Compare what programs wrote since the first damaged file. For a slow attack that is
+        # up to a minute back, which tells it apart from apps that write in short bursts.
         first = self.score.first_time(now, C.SLOW_WINDOW if slow else C.SCORE_WINDOW,
                                       "entropy_jump" if slow else None) or now
         since = max(min(first, now - C.ATTRIB_WINDOW), now - C.HISTORY + 5)
         self.pending = {"ts": now, "score": total, "reasons": reasons, "since": since,
                         "files": files_involved}
-        self.sender.send("/api/alert", {
-            "ts": now,
-            "score": total,
-            "reasons": reasons,
-            "pid": None,
-            "process": None,
-            "response": "attributing...",
-            "decided_ts": None,
-            "files_involved": files_involved,
-            "expected_bytes": 0,
-            "suspects": [],
-        })
         self.try_attribute(now)
 
     def look(self, a, now):
-        """Suspects + expected damage, from the start of the attack (a["since"]) until now."""
+        """The likely suspects, and how many bytes of files were damaged, since the attack began."""
         since = a["since"]
         reported = [(size, p) for t, size, p in self.damaged if t >= since]
-        # The attacker is always ahead of polling: add files already damaged but not reported yet.
+        # The attacker is always a step ahead of our checks, so also count files already damaged but not reported yet.
         expected = sum(size for size, _ in reported) + self.unreported_damage(now, {p for _, p in reported})
-        # -1 s: polling reports a file up to ~1 s after it was written
+        # One second earlier, because we notice a change up to a second after it happens.
         return self.sampler.suspects(since - 1, expected, C.MIN_SUSPECT_BYTES), expected
 
     @staticmethod
     def winner(suspects, timed_out):
-        """Only a CLEAR winner: good match and well ahead of the next process.
-        (Once Edge happened to write about as much as the damaged files and got suspended instead.)"""
+        """Only a clear winner is frozen: a good match and well ahead of the next program.
+        (Once a browser happened to write about the same amount and was frozen by mistake.)"""
         if not suspects:
             return None
         best = suspects[0]
@@ -195,12 +169,11 @@ class Detector:
         return None
 
     def try_attribute(self, now):
-        """Pick a suspect; if none is convincing yet, try again on the next tick (up to ATTRIB_RETRY s)."""
+        """Pick a suspect. If none is convincing yet, try again shortly (for up to a few seconds)."""
         a = self.pending
         timed_out = now - a["ts"] >= C.ATTRIB_RETRY
-        # The 1-per-second samples can be up to ~1 s old, and a just-started attacker may not be in them
-        # at all (that let TiWorker.exe be blamed once). refresh() re-reads only the recently active and
-        # new processes, so it costs milliseconds (a full sample took ~1-1.5 s on the 32-bit VM).
+        # The regular numbers can be a second old and may miss a brand-new attacker (Windows Update
+        # was once blamed because of that), so we take a quick fresh look first.
         self.sampler.refresh(a["since"] - 1)
         suspects, expected = self.look(a, now)
         best = self.winner(suspects, timed_out)
@@ -211,36 +184,20 @@ class Detector:
             print(f"  suspects (expected ~{expected // 1024}KB): {listing}")
             response = self.respond(pid, ctime, name)
         elif not timed_out:
-            return                                     # wait for more samples, the picture gets clearer
+            return                                     # wait a little, the picture gets clearer
         else:
             pid = name = None
             response = ("ambiguous - not suspended" if suspects and suspects[0][4] >= C.MIN_MATCH
                         else "no suspect")
             print(f"  {response} after {C.ATTRIB_RETRY}s (expected ~{expected // 1024}KB): {listing}")
-        done = time.time()                             # real clock, so slow steps show up in decide_s
+        done = time.time()
         print(f"  decided {done - a['ts']:.2f}s after the alert\n")
         self.store.log_alert(a["ts"], a["score"], a["reasons"], pid, name, response, done)
-        self.sender.send("/api/alert", {
-            "ts": a["ts"],
-            "score": a["score"],
-            "reasons": a["reasons"],
-            "pid": pid,
-            "process": name,
-            "response": response,
-            "decided_ts": done,
-            "files_involved": a.get("files", []),
-            "expected_bytes": expected,
-            "suspects": [
-                {"pid": p, "name": n, "written_bytes": w, "match": m}
-                for p, _, n, w, m in suspects
-            ],
-        })
         self.pending = None
 
     def unreported_damage(self, now, known):
-        """Bytes of files changed in the last poll interval that already look encrypted but were
-        not reported yet. Without this, at the first canary the expected size was far too small,
-        so the attacker's match looked poor (0.5) and an unrelated app could look better."""
+        """Size of files that changed a moment ago and already look scrambled but were not reported yet.
+        Without this, the damage looked too small at the first alert and an innocent program could look like a better match."""
         cutoff = now - C.POLL_INTERVAL - 0.5
         extra = 0
         for dirpath, _, files in os.walk(C.WATCH_DIR):
@@ -263,8 +220,8 @@ class Detector:
         try:
             t0 = time.perf_counter()
             proc = psutil.Process(pid)
-            if abs(proc.create_time() - ctime) > 1:    # PID was re-used by a different process
-                print(f"  {name}({pid}) already exited (PID now belongs to another process) - not touched")
+            if abs(proc.create_time() - ctime) > 1:    # the number now belongs to a different program
+                print(f"  {name}({pid}) already closed (its number now belongs to another program) - not touched")
                 return "exited"
             for child in proc.children(recursive=True):
                 child.suspend()
@@ -284,16 +241,6 @@ class Detector:
         n = self.baseline.scan(C.WATCH_DIR, C.ENTROPY_SAMPLE_BYTES)
         print(f"Baseline: {n} files measured in {C.WATCH_DIR}")
         write_status(C.STATUS_PATH, 0, None)
-        self.sender.send("/api/status", {
-            "ts": time.time(),
-            "component": "detector",
-            "state": "watching",
-            "files_watched": n,
-            "watch_dir": str(C.WATCH_DIR),
-            "poll_interval": C.POLL_INTERVAL,
-            "alert_threshold": C.ALERT_THRESHOLD,
-            "dry_run": C.DRY_RUN,
-        })
         self.sampler.start()
         observer, events = start_monitor(C.WATCH_DIR, C.POLL_INTERVAL)
         print(f"Watching {C.WATCH_DIR} (poll every {C.POLL_INTERVAL}s, alert at {C.ALERT_THRESHOLD}, "
@@ -312,15 +259,6 @@ class Detector:
         finally:
             observer.stop()
             observer.join()
-            self.sender.send("/api/status", {
-                "ts": time.time(),
-                "component": "detector",
-                "state": "stopped",
-                "files_watched": n,
-                "watch_dir": str(C.WATCH_DIR),
-                "dry_run": C.DRY_RUN,
-            })
-            self.sender.close()
             self.store.close()
             print("Stopped. Events saved in", C.DB_PATH)
 
@@ -330,17 +268,11 @@ if __name__ == "__main__":
     ap.add_argument("--live", action="store_true", help="really suspend the suspect")
     ap.add_argument("--dry", action="store_true", help="only print who would be suspended")
     ap.add_argument("--run-for", type=float, help="stop by itself after this many seconds")
-    ap.add_argument("--dashboard", help="dashboard API base URL (overrides RS_DASHBOARD_URL)")
-    ap.add_argument("--no-dashboard", action="store_true", help="disable dashboard telemetry")
     args = ap.parse_args()
     if args.live:
         C.DRY_RUN = False
     if args.dry:
         C.DRY_RUN = True
-    if args.no_dashboard:
-        C.DASHBOARD_URL = ""
-    elif args.dashboard:
-        C.DASHBOARD_URL = args.dashboard.strip()
     disable_quickedit()
-    sys.stdout.reconfigure(line_buffering=True)        # log lines appear at once, also when saved to a file
+    sys.stdout.reconfigure(line_buffering=True)        # show each line at once, also when the output is saved
     Detector().run(args.run_for)

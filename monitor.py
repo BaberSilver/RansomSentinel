@@ -1,7 +1,7 @@
 """
-Change detection. A watchdog PollingObserver re-scans WATCH_DIR every POLL_INTERVAL
-seconds (native mode was 10-22 s late and dropped events on our VM).
-The handler does no work itself: it just puts a FileEvent on a queue for main.py.
+Watches the protected folder. It re-checks the whole folder every POLL_INTERVAL seconds,
+because the built-in "instant" watching was 10-22 seconds late and missed events on our VM.
+It only reports what changed; main.py does the thinking.
 """
 import queue
 import time
@@ -13,10 +13,10 @@ from watchdog.observers.polling import PollingObserver
 
 @dataclass
 class FileEvent:
-    ts: float          # when we received it
+    ts: float          # when we noticed it
     action: str        # created / modified / deleted / moved
     path: str
-    dest: str = ""     # only for moved
+    dest: str = ""     # new name, only for moved
 
 
 class _Handler(FileSystemEventHandler):
@@ -31,7 +31,7 @@ class _Handler(FileSystemEventHandler):
 
 
 def start_monitor(watch_dir, poll_interval):
-    """Start watching; returns (observer, queue_of_FileEvents)."""
+    """Start watching. Returns the watcher and the queue the events arrive in."""
     events = queue.Queue()
     observer = PollingObserver(timeout=poll_interval)
     observer.schedule(_Handler(events), str(watch_dir), recursive=True)
