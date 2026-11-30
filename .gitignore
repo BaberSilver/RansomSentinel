@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-shm
+*.db-wal
+dashboard/.venv/
+dashboard/frontend/node_modules/
+dashboard/frontend/dist/
+status.json
+results.csv
+summary.txt
+logs/
+old_runs/
+sim_*.csv
+benign_*.csv
+restore_*.json

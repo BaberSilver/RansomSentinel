@@ -26,6 +26,7 @@ from scoring import RiskScore
 from signals import (ChangeRate, EntropyBaseline, extension_changed, file_entropy,
                      is_canary, magic_mismatch)
 from store import Store
+from telemetry import DashboardSender, write_status
 
 
 def clock(ts):
@@ -56,6 +57,7 @@ class Detector:
         self.pending = None           # alert still waiting for a good suspect
         self.last_rate_points = 0.0
         self.last_alert = 0.0
+        self.sender = DashboardSender(C.DASHBOARD_URL)
 
     # ------------------------------------------------------------ one file event
     def handle(self, ev):
@@ -116,6 +118,16 @@ class Detector:
             while self.damaged and now - self.damaged[0][0] > C.HISTORY:
                 self.damaged.popleft()
         self.store.log_event(now, ev.action, ev.path, ev.dest, entropy, total - before, total)
+        write_status(C.STATUS_PATH, total, self.last_alert or None)
+        self.sender.send("/api/event", {
+            "ts": now,
+            "action": ev.action,
+            "path": ev.path,
+            "dest": ev.dest,
+            "entropy": entropy,
+            "points": total - before,
+            "score": total,
+        })
         ent_txt = f"{entropy:4.2f}" if entropy is not None else "  - "
         print(f"{clock(now)} {ev.action:<8} H={ent_txt} +{total - before:<3} score={total:<4} {path}")
 
@@ -129,19 +141,34 @@ class Detector:
     # ------------------------------------------------------------ alert + response
     def alert(self, now, total, slow):
         self.last_alert = now
+        write_status(C.STATUS_PATH, total, self.last_alert)
         reasons = self.score.reasons(now)
         if slow:
             reasons["slow_rule"] = self.score.count("entropy_jump", now, C.SLOW_WINDOW)
+        files_involved = self.score.files(now)
         print("\n" + "!" * 70)
         print(f"ALERT {clock(now)}  score={total}  reasons={reasons}")
-        print(f"files involved: {len(self.score.files(now))}")
+        print(f"files involved: {len(files_involved)}")
         print("!" * 70)
         # Compare process writes from the FIRST damaged file of this alert (for a slow attack up to
         # ~60 s back). A longer window separates a slow attacker from apps that write in bursts.
         first = self.score.first_time(now, C.SLOW_WINDOW if slow else C.SCORE_WINDOW,
                                       "entropy_jump" if slow else None) or now
         since = max(min(first, now - C.ATTRIB_WINDOW), now - C.HISTORY + 5)
-        self.pending = {"ts": now, "score": total, "reasons": reasons, "since": since}
+        self.pending = {"ts": now, "score": total, "reasons": reasons, "since": since,
+                        "files": files_involved}
+        self.sender.send("/api/alert", {
+            "ts": now,
+            "score": total,
+            "reasons": reasons,
+            "pid": None,
+            "process": None,
+            "response": "attributing...",
+            "decided_ts": None,
+            "files_involved": files_involved,
+            "expected_bytes": 0,
+            "suspects": [],
+        })
         self.try_attribute(now)
 
     def look(self, a, now):
@@ -193,6 +220,21 @@ class Detector:
         done = time.time()                             # real clock, so slow steps show up in decide_s
         print(f"  decided {done - a['ts']:.2f}s after the alert\n")
         self.store.log_alert(a["ts"], a["score"], a["reasons"], pid, name, response, done)
+        self.sender.send("/api/alert", {
+            "ts": a["ts"],
+            "score": a["score"],
+            "reasons": a["reasons"],
+            "pid": pid,
+            "process": name,
+            "response": response,
+            "decided_ts": done,
+            "files_involved": a.get("files", []),
+            "expected_bytes": expected,
+            "suspects": [
+                {"pid": p, "name": n, "written_bytes": w, "match": m}
+                for p, _, n, w, m in suspects
+            ],
+        })
         self.pending = None
 
     def unreported_damage(self, now, known):
@@ -241,6 +283,17 @@ class Detector:
     def run(self, run_for=None):
         n = self.baseline.scan(C.WATCH_DIR, C.ENTROPY_SAMPLE_BYTES)
         print(f"Baseline: {n} files measured in {C.WATCH_DIR}")
+        write_status(C.STATUS_PATH, 0, None)
+        self.sender.send("/api/status", {
+            "ts": time.time(),
+            "component": "detector",
+            "state": "watching",
+            "files_watched": n,
+            "watch_dir": str(C.WATCH_DIR),
+            "poll_interval": C.POLL_INTERVAL,
+            "alert_threshold": C.ALERT_THRESHOLD,
+            "dry_run": C.DRY_RUN,
+        })
         self.sampler.start()
         observer, events = start_monitor(C.WATCH_DIR, C.POLL_INTERVAL)
         print(f"Watching {C.WATCH_DIR} (poll every {C.POLL_INTERVAL}s, alert at {C.ALERT_THRESHOLD}, "
@@ -259,6 +312,15 @@ class Detector:
         finally:
             observer.stop()
             observer.join()
+            self.sender.send("/api/status", {
+                "ts": time.time(),
+                "component": "detector",
+                "state": "stopped",
+                "files_watched": n,
+                "watch_dir": str(C.WATCH_DIR),
+                "dry_run": C.DRY_RUN,
+            })
+            self.sender.close()
             self.store.close()
             print("Stopped. Events saved in", C.DB_PATH)
 
@@ -268,11 +330,17 @@ if __name__ == "__main__":
     ap.add_argument("--live", action="store_true", help="really suspend the suspect")
     ap.add_argument("--dry", action="store_true", help="only print who would be suspended")
     ap.add_argument("--run-for", type=float, help="stop by itself after this many seconds")
+    ap.add_argument("--dashboard", help="dashboard API base URL (overrides RS_DASHBOARD_URL)")
+    ap.add_argument("--no-dashboard", action="store_true", help="disable dashboard telemetry")
     args = ap.parse_args()
     if args.live:
         C.DRY_RUN = False
     if args.dry:
         C.DRY_RUN = True
+    if args.no_dashboard:
+        C.DASHBOARD_URL = ""
+    elif args.dashboard:
+        C.DASHBOARD_URL = args.dashboard.strip()
     disable_quickedit()
     sys.stdout.reconfigure(line_buffering=True)        # log lines appear at once, also when saved to a file
     Detector().run(args.run_for)

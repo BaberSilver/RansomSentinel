@@ -29,6 +29,7 @@ from pathlib import Path
 import config as C
 import recovery_common as R
 from signals import file_entropy
+from telemetry import DashboardSender
 
 
 class Agent:
@@ -38,6 +39,9 @@ class Agent:
         self.force = force
         self.skipped = {}            # relpath -> (size, mtime_ns) of a file we refused, so we say it only once
         self.paused_reason = None
+        self.sender = DashboardSender(C.DASHBOARD_URL)
+        self._pass_events = []
+        self._last_report_ts = 0.0
 
     def log(self, msg):
         print(f"{R.clock(time.time())} {msg}", flush=True)
@@ -87,6 +91,12 @@ class Agent:
 
     def refuse(self, rel, key, why):
         self.skipped[rel] = key
+        self._pass_events.append({
+            "ts": time.time(),
+            "kind": "refused",
+            "relpath": rel,
+            "reason": why,
+        })
         self.log(f"NOT backed up: {rel} - {why}")
 
     def copy_in(self, path, rel, st, entropy, latest):
@@ -121,6 +131,14 @@ class Agent:
         else:
             shutil.move(tmp, dest)
         self.manifest.add(rel, sha, st.st_size, st.st_mtime_ns, entropy, time.time())
+        self._pass_events.append({
+            "ts": time.time(),
+            "kind": "backed_up",
+            "relpath": rel,
+            "size": st.st_size,
+            "sha256": sha,
+            "entropy": round(entropy, 2),
+        })
         self.log(f"backed up {rel}  ({st.st_size // 1024} KB, sha256 {sha[:12]}..., H={entropy:.2f})")
         return "new"
 
@@ -132,20 +150,48 @@ class Agent:
         except OSError:
             pass
 
+    def _emit_status(self, state, reason, backed=0, unchanged=0, refused=0):
+        n = self.manifest.conn.execute("SELECT COUNT(DISTINCT relpath) FROM versions").fetchone()[0]
+        v = self.manifest.conn.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
+        events = self._pass_events
+        self._pass_events = []
+        self._last_report_ts = time.time()
+        self.sender.send("/api/backup-status", {
+            "ts": self._last_report_ts,
+            "state": state,
+            "reason": reason,
+            "files_protected": n,
+            "versions_stored": v,
+            "backed_up": backed,
+            "unchanged": unchanged,
+            "refused": refused,
+            "events": events,
+        })
+
     # ------------------------------------------------------------ main loop
     def step(self):
+        self._pass_events = []
         calm, why = (True, "forced") if self.force else R.is_calm()
+        now = time.time()
         if not calm:
-            if self.paused_reason is None:
+            state_changed = self.paused_reason is None
+            if state_changed:
                 self.log(f"PAUSED - not calm ({why}). No backups until things settle.")
+                self._pass_events.append({"ts": now, "kind": "paused", "reason": why})
             self.paused_reason = why
+            if state_changed or now - self._last_report_ts >= 10:
+                self._emit_status("paused", why)
             return
-        if self.paused_reason is not None:
+        resumed = self.paused_reason is not None
+        if resumed:
             self.log(f"RESUMED - calm again ({why}).")
+            self._pass_events.append({"ts": now, "kind": "resumed", "reason": why})
             self.paused_reason = None
         backed, unchanged, refused = self.backup_pass()
         if backed or refused:
             self.log(f"pass done: {backed} backed up, {unchanged} unchanged, {refused} refused")
+        if resumed or backed or refused or now - self._last_report_ts >= 10:
+            self._emit_status("calm", why, backed, unchanged, refused)
 
     def run(self, once=False):
         who = os.environ.get("USERNAME", "?")
@@ -163,6 +209,7 @@ class Agent:
         finally:
             n = self.manifest.conn.execute("SELECT COUNT(DISTINCT relpath) FROM versions").fetchone()[0]
             v = self.manifest.conn.execute("SELECT COUNT(*) FROM versions").fetchone()[0]
+            self.sender.close()
             self.manifest.close()
             self.log(f"Stopped. Store holds {v} versions of {n} files.")
 
@@ -171,7 +218,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="one backup pass, then stop")
     ap.add_argument("--force", action="store_true", help="ignore the calm check (testing only)")
+    ap.add_argument("--dashboard", help="dashboard API base URL (overrides RS_DASHBOARD_URL)")
+    ap.add_argument("--no-dashboard", action="store_true", help="disable dashboard telemetry")
     args = ap.parse_args()
+    if args.no_dashboard:
+        C.DASHBOARD_URL = ""
+    elif args.dashboard:
+        C.DASHBOARD_URL = args.dashboard.strip()
     try:
         agent = Agent(R.STORE_DIR, force=args.force)
     except OSError as e:

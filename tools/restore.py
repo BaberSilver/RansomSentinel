@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import config as C  # noqa: E402
 import recovery_common as R  # noqa: E402
+from telemetry import post_once  # noqa: E402
 
 
 def quarantine_leftovers(rel, run_dir):
@@ -49,7 +50,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="only show what would be restored")
     ap.add_argument("--before", type=float, help="use backups made before this unix time (default: last alert)")
+    ap.add_argument("--dashboard", help="dashboard API base URL (overrides RS_DASHBOARD_URL)")
+    ap.add_argument("--no-dashboard", action="store_true", help="disable dashboard telemetry")
     args = ap.parse_args()
+    if args.no_dashboard:
+        C.DASHBOARD_URL = ""
+    elif args.dashboard:
+        C.DASHBOARD_URL = args.dashboard.strip()
 
     cutoff = args.before or R.last_alert_ts()
     if cutoff is None:
@@ -145,6 +152,8 @@ def main():
                 print(f"report saved: {folder / f'restore_{run_id}.json'}")
             except OSError as e:
                 print(f"(could not save a report in {folder}: {e.__class__.__name__})")
+        if post_once(C.DASHBOARD_URL, "/api/recovery", report):
+            print(f"report sent to dashboard ({C.DASHBOARD_URL})")
     manifest.close()
     sys.exit(1 if failures else 0)
 

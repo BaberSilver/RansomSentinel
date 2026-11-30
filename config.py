@@ -11,6 +11,8 @@ from pathlib import Path
 WATCH_DIR = Path(os.environ.get("RS_WATCH_DIR", r"C:\TestData"))        # folder we protect
 DATA_DIR = Path(os.environ.get("RS_DATA_DIR", r"C:\RansomSentinel"))    # local disk (SQLite must NOT live in the VirtualBox shared folder)
 DB_PATH = DATA_DIR / "events.db"
+STATUS_PATH = DATA_DIR / "status.json"                                   # calm/score state read by recovery_agent.py
+DASHBOARD_URL = os.environ.get("RS_DASHBOARD_URL", "http://192.168.56.1:8000").strip()
 
 # ---------------------------------------------------------------- change detection
 POLL_INTERVAL = 0.5          # seconds; polling was the only mode that was fast and complete on our VM.
